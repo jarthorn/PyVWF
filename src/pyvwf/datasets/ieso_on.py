@@ -48,10 +48,10 @@ from pyvwf.datasets.monthly import (  # noqa: F401 - re-exported names
 )
 
 #: Zone of IESO Delivery Date + Hour N: Eastern civil time, with daylight saving.
-ONTARIO = ZoneInfo("America/Toronto")
+ONTARIO_TIMEZONE = ZoneInfo("America/Toronto")
 
 #: Words ignored when joining IESO generator names to GWPT project names.
-DROP_ON = frozenset(
+IGNORED_NAME_WORDS = frozenset(
     {
         "WIND",
         "FARM",
@@ -70,14 +70,14 @@ DROP_ON = frozenset(
 )
 
 #: Fractional capacity agreement required to confirm a GWPT name match.
-CAP_TOL = 0.35
+CAPACITY_MATCH_TOLERANCE = 0.35
 
 HOUR_COLS = [f"Hour {n}" for n in range(1, 25)]
 
 
 def on_plant_key(name: str) -> str:
-    """The Ontario join key: :func:`plant_key` with :data:`DROP_ON`."""
-    return plant_key(name, DROP_ON)
+    """The Ontario join key: :func:`plant_key` with :data:`IGNORED_NAME_WORDS`."""
+    return plant_key(name, IGNORED_NAME_WORDS)
 
 
 def local_to_utc(timestamps: pd.Series) -> pd.Series:
@@ -89,14 +89,16 @@ def local_to_utc(timestamps: pd.Series) -> pd.Series:
     Raises:
         ValueError: If the timestamps are already timezone-aware.
     """
-    ts = pd.to_datetime(timestamps)
-    if getattr(ts.dt, "tz", None) is not None:
+    civil_times = pd.to_datetime(timestamps)
+    if getattr(civil_times.dt, "tz", None) is not None:
         raise ValueError(
             "IESO timestamps must be naive Eastern civil time; got timezone-aware input"
         )
-    first = np.ones(len(ts), dtype=bool)
-    local = ts.dt.tz_localize(ONTARIO, ambiguous=first, nonexistent="NaT")
-    return local.dt.tz_convert("UTC").dt.tz_localize(None)
+    repeated_hour_is_daylight = np.ones(len(civil_times), dtype=bool)
+    ontario_times = civil_times.dt.tz_localize(
+        ONTARIO_TIMEZONE, ambiguous=repeated_hour_is_daylight, nonexistent="NaT"
+    )
+    return ontario_times.dt.tz_convert("UTC").dt.tz_localize(None)
 
 
 def read_goc_month(path_or_buffer) -> pd.DataFrame:
@@ -122,36 +124,48 @@ def wind_hourly_from_goc(month: pd.DataFrame) -> pd.DataFrame:
         ``available_mw``. Rows need both Output and Available Capacity for the
         same generator-hour; hours missing either are dropped.
     """
-    wind = month[month["Fuel Type"].astype(str).str.strip().str.upper() == "WIND"].copy()
-    if wind.empty:
+    wind_rows = month[month["Fuel Type"].astype(str).str.strip().str.upper() == "WIND"].copy()
+    if wind_rows.empty:
         return pd.DataFrame(columns=["ID", "timestamp", "output_mw", "available_mw"])
 
-    id_col = wind["Generator"].astype(str).str.strip()
-    date = pd.to_datetime(wind["Delivery Date"])
-    meas = wind["Measurement"].astype(str).str.strip()
-    hours = wind[HOUR_COLS].apply(pd.to_numeric, errors="coerce")
+    generator = wind_rows["Generator"].astype(str).str.strip()
+    delivery_date = pd.to_datetime(wind_rows["Delivery Date"])
+    measurement = wind_rows["Measurement"].astype(str).str.strip()
+    hourly_values = wind_rows[HOUR_COLS].apply(pd.to_numeric, errors="coerce")
 
-    pieces = []
-    for label, value_name in (("Output", "output_mw"), ("Available Capacity", "available_mw")):
-        block = hours.loc[meas == label]
-        if block.empty:
+    hourly_by_measurement = []
+    for measurement_label, value_column in (
+        ("Output", "output_mw"),
+        ("Available Capacity", "available_mw"),
+    ):
+        measured_days = hourly_values.loc[measurement == measurement_label]
+        if measured_days.empty:
             continue
-        long = block.copy()
-        long["ID"] = id_col.loc[block.index]
-        long["date"] = date.loc[block.index]
-        melted = long.melt(id_vars=["ID", "date"], value_vars=HOUR_COLS, var_name="hour_label")
-        melted["hour"] = melted["hour_label"].str.replace("Hour ", "", regex=False).astype(int)
+        keyed_days = measured_days.copy()
+        keyed_days["ID"] = generator.loc[measured_days.index]
+        keyed_days["date"] = delivery_date.loc[measured_days.index]
+        measured_hours = keyed_days.melt(
+            id_vars=["ID", "date"], value_vars=HOUR_COLS, var_name="hour_label"
+        )
+        measured_hours["hour"] = (
+            measured_hours["hour_label"].str.replace("Hour ", "", regex=False).astype(int)
+        )
         # Hour 1 = 00:00 on the delivery date (elapsed hours from local midnight).
-        melted["timestamp"] = melted["date"] + pd.to_timedelta(melted["hour"] - 1, unit="h")
-        melted = melted.rename(columns={"value": value_name})
-        pieces.append(melted[["ID", "timestamp", value_name]])
+        measured_hours["timestamp"] = measured_hours["date"] + pd.to_timedelta(
+            measured_hours["hour"] - 1, unit="h"
+        )
+        measured_hours = measured_hours.rename(columns={"value": value_column})
+        hourly_by_measurement.append(measured_hours[["ID", "timestamp", value_column]])
 
-    if len(pieces) != 2:
+    if len(hourly_by_measurement) != 2:
         return pd.DataFrame(columns=["ID", "timestamp", "output_mw", "available_mw"])
 
-    out = pieces[0].merge(pieces[1], on=["ID", "timestamp"], how="inner")
-    out = out[out["output_mw"].notna() & out["available_mw"].notna()].copy()
-    return out.reset_index(drop=True)
+    output_hours, available_hours = hourly_by_measurement
+    paired_hours = output_hours.merge(available_hours, on=["ID", "timestamp"], how="inner")
+    paired_hours = paired_hours[
+        paired_hours["output_mw"].notna() & paired_hours["available_mw"].notna()
+    ].copy()
+    return paired_hours.reset_index(drop=True)
 
 
 def wind_fleet_from_hourly(hourly: pd.DataFrame) -> pd.DataFrame:
@@ -169,7 +183,7 @@ def wind_fleet_from_hourly(hourly: pd.DataFrame) -> pd.DataFrame:
     fleet = (
         hourly.groupby("ID", as_index=False)
         .agg(capacity_mw=("available_mw", "max"))
-        .assign(site_name=lambda d: d["ID"])
+        .assign(site_name=lambda plants: plants["ID"])
     )
     return fleet[["ID", "site_name", "capacity_mw"]]
 
@@ -190,18 +204,23 @@ def monthly_cf_from_hourly(
     """
     if hourly.empty or fleet.empty:
         return empty_monthly()
-    frame = hourly.merge(fleet[["ID", "capacity_mw"]], on="ID", how="inner")
-    cap = pd.to_numeric(frame["capacity_mw"], errors="coerce")
-    frame = frame[cap.notna() & (cap > 0)].copy()
-    frame["cf"] = pd.to_numeric(frame["output_mw"], errors="coerce") / cap.loc[frame.index]
-    frame["timestamp"] = local_to_utc(frame["timestamp"])
-    frame = frame.dropna(subset=["timestamp"])
-    frame["year"] = frame["timestamp"].dt.year
-    frame["month"] = frame["timestamp"].dt.month
-    frame = frame[(frame["year"] >= int(year_start)) & (frame["year"] <= int(year_end))]
-    if frame.empty:
+    plant_hours = hourly.merge(fleet[["ID", "capacity_mw"]], on="ID", how="inner")
+    capacity_mw = pd.to_numeric(plant_hours["capacity_mw"], errors="coerce")
+    plant_hours = plant_hours[capacity_mw.notna() & (capacity_mw > 0)].copy()
+    plant_hours["cf"] = (
+        pd.to_numeric(plant_hours["output_mw"], errors="coerce")
+        / capacity_mw.loc[plant_hours.index]
+    )
+    plant_hours["timestamp"] = local_to_utc(plant_hours["timestamp"])
+    plant_hours = plant_hours.dropna(subset=["timestamp"])
+    plant_hours["year"] = plant_hours["timestamp"].dt.year
+    plant_hours["month"] = plant_hours["timestamp"].dt.month
+    plant_hours = plant_hours[
+        (plant_hours["year"] >= int(year_start)) & (plant_hours["year"] <= int(year_end))
+    ]
+    if plant_hours.empty:
         return empty_monthly()
-    return wide_monthly(coverage_mean(frame, samples_per_day=24, min_coverage=min_coverage))
+    return wide_monthly(coverage_mean(plant_hours, samples_per_day=24, min_coverage=min_coverage))
 
 
 def build_on_metadata(
@@ -224,50 +243,52 @@ def build_on_metadata(
     """
     from pyvwf.datasets.curve_assignment import assign_curves_from_library
 
-    md = fleet.copy()
-    md["ID"] = md["ID"].astype(str)
+    metadata = fleet.copy()
+    metadata["ID"] = metadata["ID"].astype(str)
     coords = coords.copy()
     coords["ID"] = coords["ID"].astype(str)
-    md = md.merge(coords[["ID", "lon", "lat"]], on="ID", how="left")
+    metadata = metadata.merge(coords[["ID", "lon", "lat"]], on="ID", how="left")
 
-    missing = md[md["lon"].isna() | md["lat"].isna()]
-    missing = missing[~missing["ID"].isin(set(exclude))]
-    if len(missing):
+    uncoordinated = metadata[metadata["lon"].isna() | metadata["lat"].isna()]
+    uncoordinated = uncoordinated[~uncoordinated["ID"].isin(set(exclude))]
+    if len(uncoordinated):
         raise ValueError(
-            f"{len(missing)} Ontario wind plants have no coordinate after the "
+            f"{len(uncoordinated)} Ontario wind plants have no coordinate after the "
             f"GWPT join and are not in the exclude list: "
-            f"{missing['site_name'].tolist()[:10]}. Add them to "
+            f"{uncoordinated['site_name'].tolist()[:10]}. Add them to "
             "configs/curation/ca_on_coord_overrides.csv or the exclude list."
         )
-    md = md[md["lon"].notna() & md["lat"].notna()].copy()
-    md["capacity"] = pd.to_numeric(md["capacity_mw"], errors="coerce") * 1000.0
-    md["type"] = "onshore"
-    md["height"] = float(height)
-    md["height_source"] = "default-uniform"
-    md["model"] = model
-    md["model_source"] = "default-uniform"
-    md["true_model"] = ""
-    md["n_turbines"] = np.nan
-    md["diameter"] = np.nan
+    metadata = metadata[metadata["lon"].notna() & metadata["lat"].notna()].copy()
+    metadata["capacity"] = pd.to_numeric(metadata["capacity_mw"], errors="coerce") * 1000.0
+    metadata["type"] = "onshore"
+    metadata["height"] = float(height)
+    metadata["height_source"] = "default-uniform"
+    metadata["model"] = model
+    metadata["model_source"] = "default-uniform"
+    metadata["true_model"] = ""
+    metadata["n_turbines"] = np.nan
+    metadata["diameter"] = np.nan
 
     if specs is not None and len(specs):
-        s = specs.copy()
-        s["ID"] = s["ID"].astype(str)
-        for col, dest in (
+        plant_specs = specs.copy()
+        plant_specs["ID"] = plant_specs["ID"].astype(str)
+        for spec_column, metadata_column in (
             ("rotor_diameter_m", "diameter"),
             ("turbine_count", "n_turbines"),
             ("hub_height_m", "height"),
             ("model_string", "true_model"),
         ):
-            if col in s.columns:
-                lut = s.set_index("ID")[col]
-                hit = md["ID"].isin(lut.index)
-                md.loc[hit, dest] = lut.reindex(md.loc[hit, "ID"]).to_numpy()
-                if dest == "height":
-                    md.loc[hit, "height_source"] = "curated-specs"
+            if spec_column in plant_specs.columns:
+                spec_by_id = plant_specs.set_index("ID")[spec_column]
+                has_spec = metadata["ID"].isin(spec_by_id.index)
+                metadata.loc[has_spec, metadata_column] = spec_by_id.reindex(
+                    metadata.loc[has_spec, "ID"]
+                ).to_numpy()
+                if metadata_column == "height":
+                    metadata.loc[has_spec, "height_source"] = "curated-specs"
 
-    md = assign_curves_from_library(md, fallback_model=model)
-    return md[
+    metadata = assign_curves_from_library(metadata, fallback_model=model)
+    return metadata[
         [
             "ID",
             "site_name",
@@ -286,16 +307,17 @@ def build_on_metadata(
     ].reset_index(drop=True)
 
 
-def match_coordinates(fleet: pd.DataFrame, g: pd.DataFrame, overrides: pd.DataFrame):
+def match_coordinates(fleet: pd.DataFrame, gwpt: pd.DataFrame, overrides: pd.DataFrame):
     """Match each plant to a GWPT farm for coordinates, confirmed by capacity.
 
     An override row wins. Otherwise an exact key match, then a substring match
-    either way, accepted only when capacities agree within :data:`CAP_TOL`.
+    either way, accepted only when capacities agree within
+    :data:`CAPACITY_MATCH_TOLERANCE`.
 
     Returns:
         ``(coords, residual)`` as for the Chile join.
     """
-    ov = (
+    override_lonlat = (
         dict(
             zip(
                 overrides["ID"].astype(str),
@@ -305,37 +327,52 @@ def match_coordinates(fleet: pd.DataFrame, g: pd.DataFrame, overrides: pd.DataFr
         if len(overrides)
         else {}
     )
-    rows, residual = [], []
+    matched_rows, residual_rows = [], []
     for f in fleet.itertuples():
-        fid, cap, nm = str(f.ID), cast(float, f.capacity_mw), on_plant_key(cast(str, f.site_name))
-        if fid in ov:
-            rows.append((fid, ov[fid][0], ov[fid][1], "override"))
+        plant_id = str(f.ID)
+        capacity_mw = cast(float, f.capacity_mw)
+        name_key = on_plant_key(cast(str, f.site_name))
+        if plant_id in override_lonlat:
+            override_lon, override_lat = override_lonlat[plant_id]
+            matched_rows.append((plant_id, override_lon, override_lat, "override"))
             continue
-        cand = g[g["norm"] == nm]
-        if not len(cand):
-            cand = g[g["norm"].apply(lambda x: bool(x) and (x in nm or nm in x))]
-        if len(cand) and pd.notna(cap):
-            cand = cand.assign(dcap=(cand["cap"] - cap).abs() / cap)
-            best = cand.nsmallest(1, "dcap").iloc[0]
-            if best["dcap"] <= CAP_TOL:
-                rows.append((fid, best["Latitude"], best["Longitude"], best["Project Name"]))
+        candidates = gwpt[gwpt["norm"] == name_key]
+        if not len(candidates):
+            candidates = gwpt[
+                gwpt["norm"].apply(lambda x: bool(x) and (x in name_key or name_key in x))
+            ]
+        if len(candidates) and pd.notna(capacity_mw):
+            candidates = candidates.assign(
+                dcap=(candidates["cap"] - capacity_mw).abs() / capacity_mw
+            )
+            best_match = candidates.nsmallest(1, "dcap").iloc[0]
+            if best_match["dcap"] <= CAPACITY_MATCH_TOLERANCE:
+                matched_rows.append(
+                    (
+                        plant_id,
+                        best_match["Latitude"],
+                        best_match["Longitude"],
+                        best_match["Project Name"],
+                    )
+                )
                 continue
-        top = (
-            g.assign(dcap=(g["cap"] - cap).abs()).nsmallest(3, "dcap")
-            if pd.notna(cap)
-            else g.head(3)
+        nearest_by_capacity = (
+            gwpt.assign(dcap=(gwpt["cap"] - capacity_mw).abs()).nsmallest(3, "dcap")
+            if pd.notna(capacity_mw)
+            else gwpt.head(3)
         )
-        residual.append(
+        residual_rows.append(
             {
-                "ID": fid,
+                "ID": plant_id,
                 "site_name": f.site_name,
-                "capacity_mw": cap,
+                "capacity_mw": capacity_mw,
                 "candidates": "; ".join(
-                    f"{r['Project Name']} ({r['cap']}MW @{r['Latitude']:.3f},{r['Longitude']:.3f})"
-                    for _, r in top.iterrows()
+                    f"{project['Project Name']} ({project['cap']}MW "
+                    f"@{project['Latitude']:.3f},{project['Longitude']:.3f})"
+                    for _, project in nearest_by_capacity.iterrows()
                 ),
             }
         )
-    coords = pd.DataFrame(rows, columns=["ID", "lon", "lat", "gwpt_name"])
-    residual_df = pd.DataFrame(residual, columns=["ID", "site_name", "capacity_mw", "candidates"])
-    return coords, residual_df
+    coords = pd.DataFrame(matched_rows, columns=["ID", "lon", "lat", "gwpt_name"])
+    residual = pd.DataFrame(residual_rows, columns=["ID", "site_name", "capacity_mw", "candidates"])
+    return coords, residual
