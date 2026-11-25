@@ -153,6 +153,7 @@ def own_manufacturer(region: str, fleet: pd.DataFrame) -> tuple[pd.Series, str]:
         "AU-NEM": "au_turbine_models.csv",
         "CL": "cl_turbine_specs.csv",
         "AR": "ar_turbine_specs.csv",
+        "CA-ON": "ca_on_turbine_specs.csv",
     }.get(base)
     if spec:
         s = pd.read_csv(Path("configs/curation") / spec)

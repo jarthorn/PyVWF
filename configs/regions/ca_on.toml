@@ -1,0 +1,40 @@
+# Region config for the multi-region validation harness (docs/design/harness.md).
+# Seasons are EXPLICIT month lists; Ontario is Northern Hemisphere, so these
+# coincide with the legacy NH mapping, but they are stated, not inherited.
+
+[region]
+code = "CA-ON"
+name = "Ontario (IESO transmission-connected wind)"
+
+[observations]
+source = "ieso-on"
+obs_level = "turbine"
+obs_unit = "plant"
+train_years = [2020, 2023]
+test_years = [2024]
+# IESO GenOutputCapabilityMonth is hourly facility output for market
+# participants ≥20 MW. Delivery Date + Hour N are America/Toronto civil time
+# with DST -> UTC at ingest; monthly bins are UTC. CF denominator is each
+# plant's maximum Available Capacity over the window (nameplate proxy), not
+# the hour's Available Capacity. Operational metering is net of station use
+# and less accurate than revenue metering (IESO report notes ±10 MW). Embedded
+# (distribution-connected) wind is outside this report. Economic curtailment
+# is absorbed into the correction where it occurs (standing caveat).
+
+[era5]
+path = "era5/CA_ON"
+bbox = [-95.5, -74.0, 41.5, 49.0]
+file_tag = "CA_ON"
+
+[correction]
+model = "affine-wind"
+# Conservative until the first train_set count is known: raise only after
+# counting units that reach the clusterer in 2020-2023 (see NZ k=10 crash).
+cluster_list = [1, 5]
+time_slices = ["fixed", "season"]
+
+[seasons]
+winter = [12, 1, 2]
+spring = [3, 4, 5]
+summer = [6, 7, 8]
+autumn = [9, 10, 11]

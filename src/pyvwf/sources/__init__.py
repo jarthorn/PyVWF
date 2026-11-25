@@ -24,6 +24,7 @@ from pyvwf.sources.emi_nz import EMINewZealandSource
 from pyvwf.sources.entsoe_files import EntsoeFileSource
 from pyvwf.sources.entsoe_zonal import EntsoeZonalFileSource
 from pyvwf.sources.european import EuropeanTurbineSource
+from pyvwf.sources.ieso_on import IESOOntarioSource
 from pyvwf.sources.in_memory import InMemoryCountrySource
 from pyvwf.sources.ons_br import ONSBrazilSource
 from pyvwf.sources.windstats import WindStatsSource
@@ -44,6 +45,7 @@ __all__ = [
     "EntsoeFileSource",
     "EntsoeZonalFileSource",
     "EuropeanTurbineSource",
+    "IESOOntarioSource",
     "InMemoryCountrySource",
     "ONSBrazilSource",
     "WindStatsSource",

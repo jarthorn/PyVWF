@@ -48,6 +48,7 @@ reduced to a **monthly capacity factor** before correction.
 | New Zealand | NZ | `emi-nz` | EA EMI `Generation_MD` half-hourly injection | open | `fetch/emi_nz.py` → `process/emi_nz.py` | [NZ](../runbooks/nz.md) |
 | Chile | CL | `cen-cl` | Coordinador SIP `generacion-real` hourly | open | `fetch/cen_cl.py` → `process/cen_cl.py` | [CL](../runbooks/cl.md) |
 | Argentina | AR | `cammesa-ar` | CAMMESA/MEM monthly generation | open | `fetch/cammesa_ar.py` → `process/cammesa_ar.py` | [AR](../runbooks/ar.md) |
+| Ontario (Canada) | CA-ON | `ieso-on` | IESO Generator Output and Capability (hourly, facilities ≥20 MW) | open, attribution | `fetch/ieso_on.py` → `process/ieso_on.py` | [CA-ON](../runbooks/ca_on.md) |
 | Spain, Ireland, Netherlands | ES IE NL | `entsoe-country` | ENTSO-E national generation; Ireland's capacity rebuilt from GWPT; NL excluded | open | `datasets/generate_country_level_training_data.py`; IE then `region_tools/repair_country_capacity.py` | [ENTSO-E](../runbooks/entsoe.md) |
 | Italy | IT | `entsoe-country` | ENTSO-E generation over Eurostat's year-end wind fleet | open | generator → `region_tools/build_it_capacity_from_eurostat.py` | [ENTSO-E](../runbooks/entsoe.md) |
 | Sweden | SE | `entsoe-country` | ENTSO-E generation over Energimyndigheten's year-end wind fleet | open | generator → `region_tools/build_se_capacity_from_energimyndigheten.py` | [ENTSO-E](../runbooks/entsoe.md) |
@@ -101,6 +102,14 @@ source lacks them. The region-specific work:
   full-farm value. Zero-generation and steady-underperforming codes are dropped
   (`configs/curation/ar_fleet_exclusions.csv`). Turbine specs drive matched
   curves.
+- **CA-ON**: hourly Generator Output and Capability Month CSVs (facilities
+  ≥20 MW), Eastern civil time with daylight saving → UTC bins. Capacity-factor
+  denominator is each plant's maximum Available Capacity (MW) over the window
+  (IESO's outage-aware capability for wind and solar), not the hour's
+  Available Capacity. Coordinates joined from GWPT; optional overrides and
+  turbine specs in `configs/curation/ca_on_*.csv`. Leading pre-operational
+  months stripped. Embedded (distribution-connected) wind is outside this
+  report.
 - **Country-level (ENTSO-E)**: see §4.
 
 Turbine-level sources report at different native units (turbine / farm / plant /
@@ -121,6 +130,7 @@ the [built-in adapters](adding-a-region.md#built-in-adapters) table.
 | EA EMI (NZ) | `emi.ea.govt.nz/Wholesale/Datasets/Generation/Generation_MD/` | download | open |
 | CEN Chile | `sipub.api.coordinador.cl` (SIP) | API (free key) | public transparency |
 | CAMMESA (AR) | `cammesaweb.cammesa.com/erenovables/` | download | public |
+| IESO (CA-ON) | `reports-public.ieso.ca/public/GenOutputCapabilityMonth/` | download | IESO Terms of Use (reproduce with IESO copyright notice) |
 | ENTSO-E | `transparency.entsoe.eu` | API (free key) | public-by-regulation |
 | Elia (BE) | `opendata.elia.be`, dataset `ods031` | open portal | Elia Open Data Licence |
 | ODRE (FR) | `odre.opendatasoft.com`, datasets `eco2mix-national-cons-def` and `parc-prod-par-filiere` | open portal | Licence Ouverte v2.0 |
