@@ -133,7 +133,7 @@ def wind_hourly_from_goc(month: pd.DataFrame) -> pd.DataFrame:
 
     pieces = []
     for label, value_name in (("Output", "output_mw"), ("Available Capacity", "available_mw")):
-        block = wind.loc[meas == label, HOUR_COLS]
+        block = hours.loc[meas == label]
         if block.empty:
             continue
         long = block.copy()

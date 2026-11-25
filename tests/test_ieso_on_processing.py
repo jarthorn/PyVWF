@@ -13,8 +13,10 @@ import pytest
 
 from pyvwf.config import PyVWFPaths
 from pyvwf.datasets.ieso_on import (
+    HOUR_COLS,
     build_on_metadata,
     local_to_utc,
+    match_coordinates,
     monthly_cf_from_hourly,
     read_goc_month,
     strip_commissioning_prefix,
@@ -89,6 +91,41 @@ def test_wind_hourly_melt_joins_output_and_available():
     assert (hh["available_mw"] == 60.0).all()
     assert hh["timestamp"].min() == pd.Timestamp("2024-06-15 00:00")
     assert hh["timestamp"].max() == pd.Timestamp("2024-06-15 23:00")
+
+
+def test_blank_hour_cells_give_numeric_capacity(tmp_path):
+    """IESO leaves unmeasured cells as a single space, which pandas does not
+    read as missing, so the hour columns load as strings. Melting those raw
+    strings made capacity the lexicographic max ("99" over "100") and crashed
+    the capacity check in match_coordinates."""
+    path = tmp_path / "month.csv"
+    output = ["30"] * 24
+    output[2] = " "
+    available = ["99"] * 24
+    available[1] = "100"
+    path.write_text(
+        "\\\\title,\n\\\\created,\n\\\\for,\n"
+        "Delivery Date,Generator,Fuel Type,Measurement," + ",".join(HOUR_COLS) + "\n"
+        "2024-06-01,ADELAIDE,WIND,Output," + ",".join(output) + ",\n"
+        "2024-06-01,ADELAIDE,WIND,Available Capacity," + ",".join(available) + ",\n"
+    )
+    hh = wind_hourly_from_goc(read_goc_month(path))
+    assert len(hh) == 23
+    fleet = wind_fleet_from_hourly(hh)
+    assert fleet.iloc[0]["capacity_mw"] == 100.0
+
+    gwpt = pd.DataFrame(
+        {
+            "norm": ["ADELAIDE"],
+            "cap": [100.0],
+            "Latitude": [43.0],
+            "Longitude": [-81.0],
+            "Project Name": ["Adelaide Wind"],
+        }
+    )
+    coords, residual = match_coordinates(fleet, gwpt, pd.DataFrame(columns=["ID", "lon", "lat"]))
+    assert coords["ID"].tolist() == ["ADELAIDE"]
+    assert residual.empty
 
 
 def test_monthly_cf_is_output_over_max_available():
