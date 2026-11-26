@@ -31,8 +31,10 @@ CDS script for a familiar CLI (``--chunk-months 3``, ``--workers 1``, cap 6).
 
 Output: ``<input-root>/era5/<file_tag>/era5_<tag>_<YYYY>_<MM>.nc``, with the
 same zlib+shuffle encoding CDS uses so files at rest stay compact. Resumable:
-completed months are skipped. Publishing into the shared output dir holds
-``SPLIT_LOCK``. Each worker opens its own Zarr handle and temp dir.
+completed months are skipped. Day staging uses classic NetCDF3 (no HDF5) so workers can write temps
+concurrently; assembling and writing the zlib NetCDF4 monthly files holds
+``NETCDF_LOCK``. GCS downloads stay concurrent. Each worker opens its own
+Zarr handle and temp dir.
 """
 
 import argparse
@@ -61,10 +63,16 @@ ARCO_VARIABLES = tuple(ARCO_TO_CDS)
 NETCDF_ENCODING = {
     name: {"zlib": True, "complevel": 1, "shuffle": True} for name in ARCO_TO_CDS.values()
 }
+# Day staging uses the scipy classic-NetCDF writer so concurrent workers never
+# touch HDF5 (the netCDF4 backend probes new paths with H5Fis_accessible and
+# spam HDF5-DIAG under threads). Final monthly files are NetCDF4 + zlib.
+DAY_NETCDF_FORMAT = "NETCDF3_64BIT"
+DAY_NETCDF_ENGINE = "scipy"
 MAX_CHUNK_MONTHS = 12
 MAX_WORKERS = 6
 RECOMMENDED_WORKERS = 4
-SPLIT_LOCK = threading.Lock()
+# Final NetCDF4 open/write is process-global HDF5; serialise it across workers.
+NETCDF_LOCK = threading.Lock()
 
 
 @dataclass(frozen=True)
@@ -214,11 +222,11 @@ def to_cds_layout(ds):
 
 
 def stage_days(ds, bbox, year, months, tmp_dir, progress=None):
-    """Download each day into ``tmp_dir/days`` as a CDS-layout NetCDF.
+    """Download each day into ``tmp_dir/days`` as classic NetCDF3.
 
-    GCS reads stay concurrent across workers; each ``to_netcdf`` takes
-    ``SPLIT_LOCK`` because netCDF4/HDF5 is not reliably thread-safe. Staging
-    off the output tree avoids holding a whole multi-month field in memory.
+    NetCDF3 avoids HDF5, so workers may write day files concurrently without
+    ``H5Fis_accessible`` races. Staging off the output tree avoids holding a
+    whole multi-month field in memory.
     """
     days_dir = Path(tmp_dir) / "days"
     days_dir.mkdir(parents=True, exist_ok=True)
@@ -231,9 +239,7 @@ def stage_days(ds, bbox, year, months, tmp_dir, progress=None):
         if day.sizes.get(tname, 0) == 0:
             raise ValueError(f"store has no timesteps for {t0}")
         path = days_dir / f"day_{i:04d}.nc"
-        converted = to_cds_layout(day)
-        with SPLIT_LOCK:
-            converted.to_netcdf(path)
+        to_cds_layout(day).to_netcdf(path, format=DAY_NETCDF_FORMAT, engine=DAY_NETCDF_ENGINE)
         paths.append(path)
         if progress is not None:
             progress(i, len(days), t0)
@@ -241,21 +247,24 @@ def stage_days(ds, bbox, year, months, tmp_dir, progress=None):
 
 
 def stage_months(day_paths, chunk, tmp_dir):
-    """Concat staged day files and write one monthly NetCDF per chunk entry.
+    """Concat staged day files and write one monthly NetCDF4 per chunk entry.
 
-    Day files are fully loaded and closed before any monthly write. Monthly
-    files use ``NETCDF_ENCODING`` (CDS zlib+shuffle) so the published size
-    matches a CDS download. Returns ``(final_path, staged_path)`` pairs for
-    ``publish_months``.
+    Open/load and every zlib ``to_netcdf`` hold ``NETCDF_LOCK`` (HDF5). Returns
+    ``(final_path, staged_path)`` pairs for ``publish_months``.
     """
     import numpy as np
     import xarray as xr
 
     months_dir = Path(tmp_dir) / "months"
     months_dir.mkdir(parents=True, exist_ok=True)
-    with xr.open_mfdataset([str(p) for p in day_paths], combine="by_coords") as opened:
-        ds = opened.load()
-    tname = "valid_time" if "valid_time" in ds.coords else "time"
+    # Day files are already in time order from stage_days. Open them under the
+    # lock so classic/NetCDF4 backends never run concurrent with a zlib write.
+    pieces = []
+    for p in day_paths:
+        with xr.open_dataset(p, engine=DAY_NETCDF_ENGINE) as day:
+            pieces.append(day.load())
+    tname = "valid_time" if "valid_time" in pieces[0].coords else "time"
+    ds = xr.concat(pieces, dim=tname)
     month_of = ds[tname].dt.month.values
     pairs = []
     for _, m, path in chunk:
@@ -265,7 +274,8 @@ def stage_months(day_paths, chunk, tmp_dir):
         staged = months_dir / path.name
         piece = ds.isel({tname: idx})
         encoding = {v: dict(NETCDF_ENCODING[v]) for v in piece.data_vars if v in NETCDF_ENCODING}
-        with SPLIT_LOCK:
+        # Only the zlib NetCDF4 write needs the lock (HDF5).
+        with NETCDF_LOCK:
             piece.to_netcdf(staged, encoding=encoding)
         pairs.append((path, staged))
     return pairs
@@ -406,7 +416,7 @@ def main():
     plan = [
         (y, m, out_dir / f"era5_{tag}_{y}_{m:02d}.nc") for y in years for m in sorted(args.months)
     ]
-    todo = [(y, m, p) for y, m, p in plan if not p.is_file()]
+    todo = [(y, m, out_file) for y, m, out_file in plan if not out_file.is_file()]
     chunks = plan_chunks(todo, args.chunk_months)
     segments = arco_lon_segments(spec.bbox)
     print(f"Region {spec.code}: bbox {spec.bbox} -> ARCO lon segments {segments}")

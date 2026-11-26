@@ -190,8 +190,8 @@ def test_each_thread_builds_its_own_store():
     assert len(set(got)) == len(built) == 3
 
 
-def test_netcdf_writes_never_run_in_two_workers_at_once(tmp_path, monkeypatch):
-    """Downloads overlap; each to_netcdf holds SPLIT_LOCK (HDF5 is not thread-safe)."""
+def test_zlib_monthly_writes_never_run_in_two_workers_at_once(tmp_path, monkeypatch):
+    """Day temps are NetCDF3 (no HDF5); zlib NetCDF4 monthly writes take NETCDF_LOCK."""
     spec, _ = fetch.resolve_spec(args(code="eu", bbox=EU_BOX, years=[2015]))
     store = _arco_store(year=2015, months=(1, 2, 3, 4))
     groups = ([1], [2], [3], [4])
@@ -200,14 +200,17 @@ def test_netcdf_writes_never_run_in_two_workers_at_once(tmp_path, monkeypatch):
     real_to_netcdf = xr.Dataset.to_netcdf
 
     def watched(self, *args, **kwargs):
-        inside.append(1)
-        if len(inside) > 1:
-            overlaps.append(len(inside))
-        time.sleep(0.02)
-        try:
-            return real_to_netcdf(self, *args, **kwargs)
-        finally:
-            inside.pop()
+        # Only the compressed monthly write uses encoding=NETCDF_ENCODING.
+        if kwargs.get("encoding"):
+            inside.append(1)
+            if len(inside) > 1:
+                overlaps.append(len(inside))
+            time.sleep(0.02)
+            try:
+                return real_to_netcdf(self, *args, **kwargs)
+            finally:
+                inside.pop()
+        return real_to_netcdf(self, *args, **kwargs)
 
     monkeypatch.setattr(xr.Dataset, "to_netcdf", watched)
     stores = fetch.thread_local_stores(lambda: store)
@@ -220,7 +223,7 @@ def test_netcdf_writes_never_run_in_two_workers_at_once(tmp_path, monkeypatch):
         ]
         results = [f.result() for f in as_completed(futures)]
 
-    assert not overlaps, "two workers were inside to_netcdf at once"
+    assert not overlaps, "two workers were inside zlib to_netcdf at once"
     assert all(r["error"] is None for r in results), [r["error"] for r in results if r["error"]]
 
 
