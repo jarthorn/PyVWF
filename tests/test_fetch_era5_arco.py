@@ -76,11 +76,12 @@ def test_plan_chunks_stay_inside_one_year():
     assert all(len({y for (y, _, _) in chunk}) == 1 for _, chunk in chunks)
 
 
-def _arco_store(year=2015, months=(1, 2, 3)):
+def _arco_store(year=2015, months=(1, 2, 3), final_until="2026-06-30"):
     """ARCO-shaped synthetic winds: values encode longitude so reordering is visible.
 
     One hour per calendar day so day-wise loads in ``fetch_chunk`` find data
-    without building a full hourly month in memory.
+    without building a full hourly month in memory. ``final_until`` is the
+    store's ``valid_time_stop``, the last day of final ERA5.
     """
     times = np.array(
         [
@@ -103,6 +104,7 @@ def _arco_store(year=2015, months=(1, 2, 3)):
     return xr.Dataset(
         data,
         coords={"time": times, "latitude": lats, "longitude": lons},
+        attrs={"valid_time_stop": final_until},
     )
 
 
@@ -154,6 +156,65 @@ def test_greenwich_crossing_select_concatenates_two_segments():
     assert float(out.longitude.min()) == pytest.approx(-12.0)
     assert float(out.longitude.max()) == pytest.approx(31.5)
     assert list(out.longitude.values) == sorted(out.longitude.values)
+
+
+def test_winds_are_rounded_to_cds_precision():
+    ds = _arco_store(months=(1,)).sel(longitude=slice(264.5, 286.0), latitude=slice(49.0, 41.5))
+    ds = ds.isel(time=slice(0, 3))
+    rng = np.random.default_rng(0)
+    raw = rng.uniform(-20.0, 20.0, ds["100m_u_component_of_wind"].shape).astype("float32")
+    ds["100m_u_component_of_wind"] = (ds["100m_u_component_of_wind"].dims, raw)
+    out = fetch.to_cds_layout(ds)["u100"].sortby("latitude", ascending=False)
+    # A 40 m/s range packs at 16 bits with a step of 2**-10.
+    step = 2.0**-10
+    packed = out.values.astype("float64")
+    low = packed.min(axis=(1, 2), keepdims=True)
+    assert np.array_equal((packed - low) / step, np.round((packed - low) / step))
+    assert not np.array_equal(packed, raw)
+    assert np.abs(packed - raw).max() <= step / 2
+    # A field already at CDS precision passes unchanged.
+    again = fetch.to_cds_layout(
+        ds.assign({"100m_u_component_of_wind": (ds["100m_u_component_of_wind"].dims, out.values)})
+    )
+    assert np.array_equal(again["u100"].sortby("latitude", ascending=False).values, out.values)
+
+
+def test_hours_after_the_stores_final_day_are_marked_era5t(tmp_path):
+    spec, _ = fetch.resolve_spec(args(code="ca_on", bbox=WEST_BOX, years=[2015]))
+    store = _arco_store(year=2015, months=(1, 2), final_until="2015-01-31")
+    chunk = _chunk(tmp_path, 2015, [1, 2], tag="ca_on")
+    result = fetch.fetch_chunk(lambda: store, spec, tmp_path, "ca_on", 2015, chunk)
+    assert result["error"] is None, result["error"]
+    with xr.open_dataset(chunk[0][2]) as jan, xr.open_dataset(chunk[1][2]) as feb:
+        assert set(jan.expver.values) == {"0001"}
+        assert set(feb.expver.values) == {"0005"}
+        assert jan.expver.dims == ("valid_time",)
+        assert int(jan.number) == 0
+        assert jan.number.attrs["standard_name"] == "realization"
+
+
+def test_an_arco_month_combines_with_a_cds_month(tmp_path):
+    spec, _ = fetch.resolve_spec(args(code="ca_on", bbox=WEST_BOX, years=[2015]))
+    store = _arco_store(year=2015, months=(1, 2))
+    chunk = _chunk(tmp_path, 2015, [1, 2], tag="ca_on")
+    result = fetch.fetch_chunk(lambda: store, spec, tmp_path, "ca_on", 2015, chunk)
+    assert result["error"] is None, result["error"]
+    # Rewrite February as CDS writes it: its own time units and attributes.
+    feb_path = chunk[1][2]
+    with xr.open_dataset(feb_path) as feb:
+        cds = feb.load()
+    cds.attrs = {"Conventions": "CF-1.7"}
+    cds.valid_time.encoding = {"units": "seconds since 1970-01-01", "dtype": "int64"}
+    cds.to_netcdf(feb_path)
+    with xr.open_mfdataset(str(tmp_path / "*.nc"), combine="by_coords") as both:
+        assert both.sizes["valid_time"] == len(store.time)
+    # Without the CDS coordinates in the ARCO month, the same open is refused.
+    jan_path = chunk[0][2]
+    with xr.open_dataset(jan_path) as jan:
+        bare = jan.drop_vars(["number", "expver"]).load()
+    bare.to_netcdf(jan_path)
+    with pytest.raises(ValueError, match="not present in all datasets"):
+        xr.open_mfdataset(str(tmp_path / "*.nc"), combine="by_coords")
 
 
 def test_a_worker_reports_a_refusal_instead_of_raising(tmp_path):

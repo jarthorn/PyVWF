@@ -147,7 +147,13 @@ order (Greenwich-centred longitudes for boxes in [-180, 180]); pick one:
   (analysis-ready Zarr, anonymous GCS): no CDS account.
   `scripts/fetch/era5_arco.py` takes the same flags; install `gcsfs` and
   `zarr` (the `data` extra). ARCO longitudes are 0..360 and are converted to
-  [-180, 180] before writing.
+  [-180, 180] before writing. The files also carry the CDS `number` and
+  `expver` coordinates, so ARCO and CDS months can share one directory, and
+  winds rounded to the precision of CDS's 16-bit GRIB packing. That puts them
+  on the same step as CDS each hour, but not on the same values: the two
+  differ by up to one step, about 0.001 m/s. ARCO has no per-hour ERA5T flag:
+  hours after the store's `valid_time_stop` are written as `expver` `0005` as
+  of the fetch.
 
 Big boxes (US, BR) are reduced to yearly daily means by
 `scripts/era5/combine.py`.

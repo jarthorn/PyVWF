@@ -21,6 +21,20 @@ Longitudes are converted from ARCO's 0..360 grid to Greenwich-centred
 [-180, 180] before writing, matching the CDS fetch. Latitudes are written
 north to south.
 
+The files are meant to sit beside CDS ones in one directory, so they match the
+CDS files in two more ways. They carry the coordinates CDS writes: ``number``
+(always 0) and ``expver`` per hour, ``0001`` for final ERA5 and ``0005`` for
+ERA5T. ARCO has no per-hour flag; its ``valid_time_stop`` attribute is the
+last day of final ERA5, so later hours are ERA5T as of the fetch. Without
+these coordinates ``open_mfdataset`` refuses to combine the two kinds of file.
+And the winds are rounded to CDS precision. CDS decodes GRIB packed at 16 bits
+per value, offset by each hour's minimum over the box, with the smallest
+power-of-two step that spans the hour's range. ARCO keeps the bits that packing
+drops, which make a month's file about 30% larger; rounding them away moves no
+value by more than half a step (2**-11 m/s for a range under 64 m/s). The
+result sits on the same grid as CDS each hour but is not identical to it:
+ARCO's values differ from the CDS ones by up to one step.
+
 ARCO chunks are ``time: 1`` over the full globe, so a regional select still
 pulls a global spatial chunk per hour. Each chunk is fetched day by day into
 a private temp directory (raw CDS-layout day files, then staged monthly
@@ -49,6 +63,8 @@ from dataclasses import dataclass
 from itertools import groupby
 from pathlib import Path
 
+import numpy as np
+
 from pyvwf.harness.regions import load_region_by_code
 
 ARCO_ZARR_URI = "gs://gcp-public-data-arco-era5/ar/full_37-1h-0p25deg-chunk-1.zarr-v3"
@@ -59,6 +75,14 @@ ARCO_TO_CDS = {
     "10m_v_component_of_wind": "v10",
 }
 ARCO_VARIABLES = tuple(ARCO_TO_CDS)
+GRIB_BITS_PER_VALUE = 16
+ERA5_EXPVER = "0001"
+ERA5T_EXPVER = "0005"
+NUMBER_ATTRS = {
+    "long_name": "ensemble member numerical id",
+    "units": "1",
+    "standard_name": "realization",
+}
 # Match Copernicus CDS monthly NetCDFs: zlib + shuffle at complevel 1.
 NETCDF_ENCODING = {
     name: {"zlib": True, "complevel": 1, "shuffle": True} for name in ARCO_TO_CDS.values()
@@ -209,9 +233,20 @@ def _iter_days(year, months):
 
 
 def to_cds_layout(ds):
-    """Rename to CDS short names and convert coords to Greenwich / N→S."""
+    """Rename to CDS short names, round to CDS precision, and convert coords to Greenwich / N→S.
+
+    ``ds`` must be the whole box: the rounding grid of each hour depends on
+    that hour's range over it.
+    """
     rename = {src: dst for src, dst in ARCO_TO_CDS.items() if src in ds}
     ds = ds.rename(rename)
+    for name in rename.values():
+        field = ds[name].astype("float64")
+        low = field.min(("latitude", "longitude"))
+        span = field.max(("latitude", "longitude")) - low
+        step = 2.0 ** np.ceil(np.log2(span.where(span > 0, 1.0) / (2**GRIB_BITS_PER_VALUE - 1)))
+        packed = (low + ((field - low) / step).round() * step).astype("float32")
+        ds[name] = packed.assign_attrs(ds[name].attrs)
     if "time" in ds.coords and "valid_time" not in ds.coords:
         ds = ds.rename({"time": "valid_time"})
     lon = ((ds.longitude.astype("float64") + 180.0) % 360.0) - 180.0
@@ -252,7 +287,6 @@ def stage_months(day_paths, chunk, tmp_dir):
     Open/load and every zlib ``to_netcdf`` hold ``NETCDF_LOCK`` (HDF5). Returns
     ``(final_path, staged_path)`` pairs for ``publish_months``.
     """
-    import numpy as np
     import xarray as xr
 
     months_dir = Path(tmp_dir) / "months"
@@ -265,6 +299,13 @@ def stage_months(day_paths, chunk, tmp_dir):
             pieces.append(day.load())
     tname = "valid_time" if "valid_time" in pieces[0].coords else "time"
     ds = xr.concat(pieces, dim=tname)
+    # Added here, not per day: NetCDF3 day files cannot hold the variable-length
+    # strings CDS uses for expver.
+    final_until = np.datetime64(ds.attrs["valid_time_stop"]) + np.timedelta64(1, "D")
+    ds = ds.assign_coords(
+        number=((), np.int64(0), NUMBER_ATTRS),
+        expver=(tname, np.where(ds[tname].values < final_until, ERA5_EXPVER, ERA5T_EXPVER)),
+    )
     month_of = ds[tname].dt.month.values
     pairs = []
     for _, m, path in chunk:
