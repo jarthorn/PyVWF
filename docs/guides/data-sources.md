@@ -134,12 +134,23 @@ the [built-in adapters](adding-a-region.md#built-in-adapters) table.
 
 ## 3. Shared inputs (all regions)
 
-**ERA5 reanalysis (the wind field).** Copernicus CDS
-`reanalysis-era5-single-levels`, hourly 100 m + 10 m u/v winds at 0.25°. Free,
-needs a CDS account (`~/.cdsapirc`). `scripts/fetch/era5.py --region <cc>` takes
-the box and years from the region TOML, batches 3 months per CDS request (the
-cost-limit ceiling), and writes per-month `era5_<tag>_<YYYY>_<MM>.nc`. Big boxes
-(US, BR) are reduced to yearly daily means by `scripts/era5/combine.py`.
+**ERA5 reanalysis (the wind field).** Hourly 100 m + 10 m u/v winds at 0.25°,
+written as per-month `era5_<tag>_<YYYY>_<MM>.nc` under `<input-root>/era5/`.
+Two fetch paths write the same file names, variable names and coordinate
+order (Greenwich-centred longitudes for boxes in [-180, 180]); pick one:
+
+- Copernicus CDS (`reanalysis-era5-single-levels`): needs a CDS account
+  (`~/.cdsapirc`). `scripts/fetch/era5.py --region <cc>` takes the box and
+  years from the region TOML and batches 3 months per CDS request (the
+  cost-limit ceiling).
+- [ARCO-ERA5](https://github.com/google-research/arco-era5) on Google Cloud
+  (analysis-ready Zarr, anonymous GCS): no CDS account.
+  `scripts/fetch/era5_arco.py` takes the same flags; install `gcsfs` and
+  `zarr` (the `data` extra). ARCO longitudes are 0..360 and are converted to
+  [-180, 180] before writing.
+
+Big boxes (US, BR) are reduced to yearly daily means by
+`scripts/era5/combine.py`.
 
 **Which ERA5 each European config reads.** Every European config, maintained
 and scorecard alike, reads `era5/EU_2026-09`, and ES-WS reads `era5/ES`. The

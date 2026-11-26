@@ -1,0 +1,232 @@
+"""The ARCO ERA5 fetch script (scripts/fetch/era5_arco.py).
+
+Synthetic and offline only: no GCS, no reads under ``input/``. The store is
+an in-memory xarray Dataset shaped like ARCO (long names, ``time``, 0..360
+longitudes). ``gcsfs`` / live Zarr are imported inside ``open_arco_store``,
+which these tests never call.
+"""
+
+import calendar
+import threading
+import time
+from argparse import Namespace
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
+
+import numpy as np
+import pytest
+import xarray as xr
+from support import load_script
+
+fetch = load_script(
+    Path(__file__).resolve().parents[1] / "scripts" / "fetch" / "era5_arco.py",
+    "fetch_era5_arco",
+)
+
+EU_BOX = [-12.0, 31.5, 36.0, 72.0]
+WEST_BOX = [-95.5, -74.0, 41.5, 49.0]
+
+
+def args(**kwargs):
+    base = {"region": None, "code": None, "bbox": None, "file_tag": None, "years": None}
+    return Namespace(**{**base, **kwargs})
+
+
+def test_a_bare_box_needs_only_the_flags():
+    spec, years = fetch.resolve_spec(
+        args(code="eu", bbox=EU_BOX, file_tag="EU_2026-09", years=[2016, 2015])
+    )
+    assert (spec.code, spec.file_tag) == ("eu", "EU_2026-09")
+    assert spec.bbox == (-12.0, 31.5, 36.0, 72.0)
+    assert years == [2015, 2016]
+
+
+def test_a_region_supplies_every_default():
+    spec, years = fetch.resolve_spec(args(region="nz"))
+    assert (spec.code, spec.file_tag) == ("NZ", "NZ")
+    assert spec.bbox == (166.0, 179.0, -48.0, -36.0)
+    assert years == [2019, 2020, 2021, 2022, 2023, 2024]
+
+
+@pytest.mark.parametrize(
+    "bbox",
+    [
+        [31.5, -12.0, 36.0, 72.0],
+        [-12.0, 31.5, 72.0, 36.0],
+        [-12.0, 31.5, 36.0, 95.0],
+    ],
+)
+def test_an_unusable_box_stops_the_run(bbox):
+    with pytest.raises(SystemExit):
+        fetch.check_bbox(bbox)
+
+
+def test_western_box_is_one_0360_segment():
+    assert fetch.arco_lon_segments(WEST_BOX) == [(264.5, 286.0)]
+
+
+def test_greenwich_crossing_box_is_two_0360_segments():
+    assert fetch.arco_lon_segments(EU_BOX) == [(348.0, 360.0), (0.0, 31.5)]
+
+
+def test_plan_chunks_stay_inside_one_year():
+    todo = [(y, m, Path(f"{y}_{m}.nc")) for y in range(2015, 2018) for m in range(1, 13)]
+    chunks = fetch.plan_chunks(todo, 3)
+    assert len(chunks) == 12
+    assert all(len({y for (y, _, _) in chunk}) == 1 for _, chunk in chunks)
+
+
+def _arco_store(year=2015, months=(1, 2, 3)):
+    """ARCO-shaped synthetic winds: values encode longitude so reordering is visible.
+
+    One hour per calendar day so day-wise loads in ``fetch_chunk`` find data
+    without building a full hourly month in memory.
+    """
+    times = np.array(
+        [
+            np.datetime64(f"{year}-{m:02d}-{d:02d}")
+            for m in months
+            for d in range(1, calendar.monthrange(year, m)[1] + 1)
+        ],
+        dtype="datetime64[h]",
+    )
+    # 0..360 style longitudes covering a western box and a Greenwich-crossing box.
+    lons = np.concatenate(
+        [np.arange(0.0, 36.0, 0.25), np.arange(260.0, 290.0, 0.25), np.arange(340.0, 360.0, 0.25)]
+    )
+    lats = np.arange(72.0, 35.0, -0.25)  # north to south, like ARCO / CDS
+    shape = (len(times), len(lats), len(lons))
+    lon2d = np.broadcast_to(lons[np.newaxis, np.newaxis, :], shape).astype("float32")
+    data = {
+        name: (("time", "latitude", "longitude"), lon2d.copy()) for name in fetch.ARCO_VARIABLES
+    }
+    return xr.Dataset(
+        data,
+        coords={"time": times, "latitude": lats, "longitude": lons},
+    )
+
+
+def _chunk(tmp_path, year, months, tag="eu"):
+    return [(year, m, tmp_path / f"era5_{tag}_{year}_{m:02d}.nc") for m in months]
+
+
+def test_to_cds_layout_maps_0360_onto_greenwich_and_renames():
+    ds = _arco_store(months=(1,))
+    # Keep a small western strip so the conversion is easy to read.
+    ds = ds.sel(longitude=slice(264.5, 265.0), latitude=slice(49.0, 41.5), time=ds.time[:2])
+    out = fetch.to_cds_layout(ds)
+    assert set(out.data_vars) == {"u100", "v100", "u10", "v10"}
+    assert "valid_time" in out.coords and "time" not in out.coords
+    assert float(out.longitude.min()) >= -180.0
+    assert float(out.longitude.max()) < 180.0
+    assert list(out.longitude.values) == sorted(out.longitude.values)
+    assert float(out.latitude[0]) > float(out.latitude[-1])
+    # Values still sit on the longitude they encode (now in Greenwich).
+    assert float(out["u100"].isel(valid_time=0, latitude=0, longitude=0)) == pytest.approx(
+        float(out.longitude[0] % 360.0), abs=1e-4
+    )
+
+
+def test_a_worker_writes_greenwich_monthly_files(tmp_path):
+    spec, _ = fetch.resolve_spec(args(code="ca_on", bbox=WEST_BOX, years=[2015]))
+    store = _arco_store(year=2015, months=(1, 2))
+    chunk = _chunk(tmp_path, 2015, [1, 2], tag="ca_on")
+    result = fetch.fetch_chunk(lambda: store, spec, tmp_path, "ca_on", 2015, chunk)
+    assert result["error"] is None, result["error"]
+    assert [p.name for p in result["written"]] == [p.name for (_, _, p) in chunk]
+    assert list(tmp_path.glob("*.part")) == []
+    with xr.open_dataset(chunk[0][2]) as ds:
+        assert set(ds.data_vars) == {"u100", "v100", "u10", "v10"}
+        assert "valid_time" in ds.coords
+        assert float(ds.longitude.min()) == pytest.approx(-95.5)
+        assert float(ds.longitude.max()) == pytest.approx(-74.0)
+        assert float(ds.latitude[0]) > float(ds.latitude[-1])
+        # Same on-disk encoding as Copernicus CDS monthly files.
+        assert ds["u100"].encoding.get("zlib") is True
+        assert ds["u100"].encoding.get("complevel") == 1
+        assert ds["u100"].encoding.get("shuffle") is True
+
+
+def test_greenwich_crossing_select_concatenates_two_segments():
+    store = _arco_store(year=2015, months=(1,))
+    sliced = fetch.select_region(store, EU_BOX, 2015, [1])
+    out = fetch.to_cds_layout(sliced)
+    assert float(out.longitude.min()) == pytest.approx(-12.0)
+    assert float(out.longitude.max()) == pytest.approx(31.5)
+    assert list(out.longitude.values) == sorted(out.longitude.values)
+
+
+def test_a_worker_reports_a_refusal_instead_of_raising(tmp_path):
+    """A store that lacks the requested month must not raise into the pool."""
+    spec, _ = fetch.resolve_spec(args(code="eu", bbox=EU_BOX, years=[2015]))
+    store = _arco_store(year=2015, months=(2,))  # January absent
+    result = fetch.fetch_chunk(
+        lambda: store, spec, tmp_path, "eu", 2015, _chunk(tmp_path, 2015, [1])
+    )
+    assert result["error"] is not None
+    assert "no timesteps" in result["error"] or "missing month" in result["error"]
+    assert result["written"] == []
+    assert list(tmp_path.glob("*.nc")) == []
+    assert list(tmp_path.glob("*.part")) == []
+
+
+def test_each_thread_builds_its_own_store():
+    built = []
+
+    def factory():
+        built.append(object())
+        return built[-1]
+
+    stores = fetch.thread_local_stores(factory)
+    started = threading.Barrier(3, timeout=10)
+
+    def take(_):
+        got = id(stores())
+        started.wait()
+        return got
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        got = list(pool.map(take, range(24)))
+    assert len(set(got)) == len(built) == 3
+
+
+def test_netcdf_writes_never_run_in_two_workers_at_once(tmp_path, monkeypatch):
+    """Downloads overlap; each to_netcdf holds SPLIT_LOCK (HDF5 is not thread-safe)."""
+    spec, _ = fetch.resolve_spec(args(code="eu", bbox=EU_BOX, years=[2015]))
+    store = _arco_store(year=2015, months=(1, 2, 3, 4))
+    groups = ([1], [2], [3], [4])
+
+    inside, overlaps = [], []
+    real_to_netcdf = xr.Dataset.to_netcdf
+
+    def watched(self, *args, **kwargs):
+        inside.append(1)
+        if len(inside) > 1:
+            overlaps.append(len(inside))
+        time.sleep(0.02)
+        try:
+            return real_to_netcdf(self, *args, **kwargs)
+        finally:
+            inside.pop()
+
+    monkeypatch.setattr(xr.Dataset, "to_netcdf", watched)
+    stores = fetch.thread_local_stores(lambda: store)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futures = [
+            pool.submit(
+                fetch.fetch_chunk, stores, spec, tmp_path, "eu", 2015, _chunk(tmp_path, 2015, ms)
+            )
+            for ms in groups
+        ]
+        results = [f.result() for f in as_completed(futures)]
+
+    assert not overlaps, "two workers were inside to_netcdf at once"
+    assert all(r["error"] is None for r in results), [r["error"] for r in results if r["error"]]
+
+
+@pytest.mark.parametrize("workers", ["0", "7"])
+def test_the_worker_count_is_bounded(workers, monkeypatch):
+    monkeypatch.setattr("sys.argv", ["era5_arco.py", "--region", "nz", "--workers", workers])
+    with pytest.raises(SystemExit) as e:
+        fetch.main()
+    assert "--workers must be 1.." in str(e.value)
