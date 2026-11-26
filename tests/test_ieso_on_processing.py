@@ -181,6 +181,22 @@ def test_strip_commissioning_prefix_clears_leading_near_zero():
     assert out.loc[out["year"] == 2024, "obs_3"].iloc[0] == pytest.approx(0.35)
 
 
+def test_gwpt_match_keeps_lon_and_lat_in_their_columns():
+    fleet = pd.DataFrame({"ID": ["P1"], "site_name": ["ADELAIDE"], "capacity_mw": [60.0]})
+    gwpt = pd.DataFrame(
+        {
+            "norm": ["ADELAIDE"],
+            "cap": [60.0],
+            "Latitude": [43.0],
+            "Longitude": [-81.0],
+            "Project Name": ["Adelaide Wind"],
+        }
+    )
+    coords, _ = match_coordinates(fleet, gwpt, pd.DataFrame(columns=["ID", "lon", "lat"]))
+    assert coords.iloc[0]["lon"] == -81.0
+    assert coords.iloc[0]["lat"] == 43.0
+
+
 def test_build_on_metadata_requires_coordinates():
     fleet = pd.DataFrame({"ID": ["P1"], "site_name": ["P1"], "capacity_mw": [60.0]})
     coords = pd.DataFrame(columns=["ID", "lon", "lat"])

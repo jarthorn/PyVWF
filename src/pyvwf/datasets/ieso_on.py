@@ -350,8 +350,8 @@ def match_coordinates(fleet: pd.DataFrame, gwpt: pd.DataFrame, overrides: pd.Dat
                 matched_rows.append(
                     (
                         plant_id,
-                        best_match["Latitude"],
                         best_match["Longitude"],
+                        best_match["Latitude"],
                         best_match["Project Name"],
                     )
                 )
