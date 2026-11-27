@@ -346,12 +346,19 @@ def thread_local_stores(factory):
 
 def open_arco_store():
     """Open the public ARCO analysis-ready Zarr anonymously."""
+    import aiohttp
     import xarray as xr
 
     return xr.open_zarr(
         ARCO_ZARR_URI,
         chunks=None,
-        storage_options={"token": "anon"},
+        storage_options={
+            "token": "anon",
+            # gcsfs passes None by default, which disables aiohttp's timeouts, and
+            # zarr waits on reads with no timeout: a stalled GCS connection would
+            # block a worker forever. A read timeout raises a retriable error instead.
+            "requests_timeout": aiohttp.ClientTimeout(sock_connect=30, sock_read=60),
+        },
     )
 
 
