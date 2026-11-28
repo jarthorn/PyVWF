@@ -134,7 +134,7 @@ def test_a_worker_writes_greenwich_monthly_files(tmp_path):
     spec, _ = fetch.resolve_spec(args(code="ca_on", bbox=WEST_BOX, years=[2015]))
     store = _arco_store(year=2015, months=(1, 2))
     chunk = _chunk(tmp_path, 2015, [1, 2], tag="ca_on")
-    result = fetch.fetch_chunk(lambda: store, spec, tmp_path, "ca_on", 2015, chunk)
+    result = fetch.fetch_chunk(lambda: store, spec, "ca_on", 2015, chunk)
     assert result["error"] is None, result["error"]
     assert [p.name for p in result["written"]] == [p.name for (_, _, p) in chunk]
     assert list(tmp_path.glob("*.part")) == []
@@ -184,7 +184,7 @@ def test_hours_after_the_stores_final_day_are_marked_era5t(tmp_path):
     spec, _ = fetch.resolve_spec(args(code="ca_on", bbox=WEST_BOX, years=[2015]))
     store = _arco_store(year=2015, months=(1, 2), final_until="2015-01-31")
     chunk = _chunk(tmp_path, 2015, [1, 2], tag="ca_on")
-    result = fetch.fetch_chunk(lambda: store, spec, tmp_path, "ca_on", 2015, chunk)
+    result = fetch.fetch_chunk(lambda: store, spec, "ca_on", 2015, chunk)
     assert result["error"] is None, result["error"]
     with xr.open_dataset(chunk[0][2]) as jan, xr.open_dataset(chunk[1][2]) as feb:
         assert set(jan.expver.values) == {"0001"}
@@ -198,7 +198,7 @@ def test_an_arco_month_combines_with_a_cds_month(tmp_path):
     spec, _ = fetch.resolve_spec(args(code="ca_on", bbox=WEST_BOX, years=[2015]))
     store = _arco_store(year=2015, months=(1, 2))
     chunk = _chunk(tmp_path, 2015, [1, 2], tag="ca_on")
-    result = fetch.fetch_chunk(lambda: store, spec, tmp_path, "ca_on", 2015, chunk)
+    result = fetch.fetch_chunk(lambda: store, spec, "ca_on", 2015, chunk)
     assert result["error"] is None, result["error"]
     # Rewrite February as CDS writes it: its own time units and attributes.
     feb_path = chunk[1][2]
@@ -223,7 +223,7 @@ def test_a_worker_reports_a_refusal_instead_of_raising(tmp_path):
     spec, _ = fetch.resolve_spec(args(code="eu", bbox=EU_BOX, years=[2015]))
     store = _arco_store(year=2015, months=(2,))  # January absent
     result = fetch.fetch_chunk(
-        lambda: store, spec, tmp_path, "eu", 2015, _chunk(tmp_path, 2015, [1])
+        lambda: store, spec, "eu", 2015, _chunk(tmp_path, 2015, [1])
     )
     assert result["error"] is not None
     assert "no timesteps" in result["error"] or "missing month" in result["error"]
@@ -279,7 +279,7 @@ def test_zlib_monthly_writes_never_run_in_two_workers_at_once(tmp_path, monkeypa
     with ThreadPoolExecutor(max_workers=4) as pool:
         futures = [
             pool.submit(
-                fetch.fetch_chunk, stores, spec, tmp_path, "eu", 2015, _chunk(tmp_path, 2015, ms)
+                fetch.fetch_chunk, stores, spec, "eu", 2015, _chunk(tmp_path, 2015, ms)
             )
             for ms in groups
         ]
@@ -351,7 +351,7 @@ def test_monthly_netcdf4_create_stays_quiet_on_worker_threads(tmp_path):
     def run_fetch():
         try:
             result_box["result"] = fetch.fetch_chunk(
-                lambda: store, spec, tmp_path, "eu", 2015, chunk
+                lambda: store, spec, "eu", 2015, chunk
             )
         finally:
             fetch_done.set()

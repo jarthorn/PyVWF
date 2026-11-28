@@ -402,7 +402,7 @@ def open_arco_store():
     )
 
 
-def fetch_chunk(stores, spec, out_dir, tag, year, chunk):
+def fetch_chunk(stores, spec, tag, year, chunk):
     """Fetch one chunk into a temp dir, then publish its months. Never raises."""
     months = [m for (_, m, _) in chunk]
     span = (
@@ -535,7 +535,7 @@ def main():
     failures = []
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
         futures = [
-            pool.submit(fetch_chunk, stores, spec, out_dir, tag, year, chunk)
+            pool.submit(fetch_chunk, stores, spec, tag, year, chunk)
             for year, chunk in chunks
         ]
         for future in as_completed(futures):
