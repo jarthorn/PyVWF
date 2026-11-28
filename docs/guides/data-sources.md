@@ -155,6 +155,14 @@ order (Greenwich-centred longitudes for boxes in [-180, 180]); pick one:
   hours after the store's `valid_time_stop` are written as `expver` `0005` as
   of the fetch.
 
+In general, CDS is better for small map regions because it clips and downloads
+the exact region you request. ARCO downloads timeslices for the entire globe
+and then extracts the requested box. However, recently CDS has experienced long
+queueing times, and has introduced restrictions on parallel downloads. ARCO is
+backed by Google Cloud Storage and therefore has virtually unlimited throughput
+capacity. If you're downloading a large region, and are on a fast connection,
+or using a VM in Google Cloud, you will likely find ARCO much more performant.
+
 Big boxes (US, BR) are reduced to yearly daily means by
 `scripts/era5/combine.py`.
 
