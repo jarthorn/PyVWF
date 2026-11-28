@@ -7,6 +7,7 @@ which these tests never call.
 """
 
 import calendar
+import os
 import threading
 import time
 from argparse import Namespace
@@ -294,3 +295,70 @@ def test_the_worker_count_is_bounded(workers, monkeypatch):
     with pytest.raises(SystemExit) as e:
         fetch.main()
     assert "--workers must be 1.." in str(e.value)
+
+
+def _capture_os_stderr(fn):
+    """Run ``fn`` with OS stderr (fd 2) tee'd to a temp file; return its text."""
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        err_path = Path(tmp) / "stderr.txt"
+        err_fd = os.open(err_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC)
+        saved = os.dup(2)
+        try:
+            os.dup2(err_fd, 2)
+            os.close(err_fd)
+            err_fd = None
+            fn()
+        finally:
+            os.dup2(saved, 2)
+            os.close(saved)
+            if err_fd is not None:
+                os.close(err_fd)
+        return err_path.read_text(errors="replace")
+
+
+def test_monthly_netcdf4_create_stays_quiet_on_worker_threads(tmp_path):
+    """The HDF5 create probe prints on a bare worker thread, not via fetch_chunk."""
+    # Warm netCDF on this (main) thread so worker creates are the ones that probe.
+    warm = xr.Dataset({"u100": (("x",), np.arange(4, dtype="float32"))})
+    encoding = {"u100": dict(fetch.NETCDF_ENCODING["u100"])}
+    warm.to_netcdf(tmp_path / "warm.nc", encoding=encoding)
+
+    bare = tmp_path / "bare.nc"
+    bare_done = threading.Event()
+
+    def create_bare():
+        try:
+            warm.to_netcdf(bare, encoding=encoding)
+        finally:
+            bare_done.set()
+
+    bare_err = _capture_os_stderr(
+        lambda: (threading.Thread(target=create_bare).start(), bare_done.wait(10))
+    )
+    assert bare.is_file()
+    assert "HDF5-DIAG" in bare_err, "probe should fire without the suppress"
+
+    # fetch_chunk must run on a worker thread too: on the main thread netCDF
+    # has already silenced HDF5, so the suppress would not be under test.
+    spec, _ = fetch.resolve_spec(args(code="eu", bbox=EU_BOX, years=[2015]))
+    store = _arco_store(year=2015, months=(1,))
+    chunk = _chunk(tmp_path, 2015, [1])
+    result_box = {}
+    fetch_done = threading.Event()
+
+    def run_fetch():
+        try:
+            result_box["result"] = fetch.fetch_chunk(
+                lambda: store, spec, tmp_path, "eu", 2015, chunk
+            )
+        finally:
+            fetch_done.set()
+
+    fetch_err = _capture_os_stderr(
+        lambda: (threading.Thread(target=run_fetch).start(), fetch_done.wait(60))
+    )
+    assert result_box["result"]["error"] is None, result_box["result"]["error"]
+    assert chunk[0][2].is_file()
+    assert "HDF5-DIAG" not in fetch_err

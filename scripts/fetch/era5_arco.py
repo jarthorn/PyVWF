@@ -53,6 +53,7 @@ Zarr handle and temp dir.
 
 import argparse
 import calendar
+import contextlib
 import os
 import sys
 import tempfile
@@ -97,6 +98,44 @@ MAX_WORKERS = 6
 RECOMMENDED_WORKERS = 4
 # Final NetCDF4 open/write is process-global HDF5; serialise it across workers.
 NETCDF_LOCK = threading.Lock()
+_POOL_THREAD = threading.local()
+
+
+def _pool_thread_number():
+    """1-based id for this pool worker, from the executor's thread name.
+
+    ``ThreadPoolExecutor`` names workers ``ThreadPoolExecutor-<n>_<i>``; the
+    trailing ``i`` is already unique per worker, so no shared counter is needed.
+    """
+    number = getattr(_POOL_THREAD, "number", None)
+    if number is not None:
+        return number
+    suffix = threading.current_thread().name.rsplit("_", 1)[-1]
+    number = int(suffix) + 1 if suffix.isdigit() else 1
+    _POOL_THREAD.number = number
+    return number
+
+
+@contextlib.contextmanager
+def _suppress_os_stderr():
+    """Hide OS stderr (fd 2) for the duration of the block.
+
+    netCDF silences HDF5's auto error printer on the thread that first loads
+    it. Pool workers keep the default printer, so the expected
+    ``H5Fis_accessible`` miss when creating a new NetCDF4 file is printed as
+    ``HDF5-DIAG``. Progress goes to stdout; only this create needs quieting.
+    NOTE: We can remove this workaround once the upstream issue is fixed:
+       https://github.com/Unidata/netcdf-c/issues/3193
+    """
+    devnull = os.open(os.devnull, os.O_WRONLY)
+    saved = os.dup(2)
+    try:
+        os.dup2(devnull, 2)
+        yield
+    finally:
+        os.dup2(saved, 2)
+        os.close(saved)
+        os.close(devnull)
 
 
 @dataclass(frozen=True)
@@ -315,8 +354,9 @@ def stage_months(day_paths, chunk, tmp_dir):
         staged = months_dir / path.name
         piece = ds.isel({tname: idx})
         encoding = {v: dict(NETCDF_ENCODING[v]) for v in piece.data_vars if v in NETCDF_ENCODING}
-        # Only the zlib NetCDF4 write needs the lock (HDF5).
-        with NETCDF_LOCK:
+        # Only the zlib NetCDF4 write needs the lock (HDF5). Suppress the
+        # worker-thread create probe (see ``_suppress_os_stderr``).
+        with NETCDF_LOCK, _suppress_os_stderr():
             piece.to_netcdf(staged, encoding=encoding)
         pairs.append((path, staged))
     return pairs
@@ -370,21 +410,24 @@ def fetch_chunk(stores, spec, out_dir, tag, year, chunk):
         if len(months) == 1
         else f"{year}-{months[0]:02d}..{months[-1]:02d}"
     )
+    thread = _pool_thread_number()
+    thread_tag = f" (thread {thread})"
     result = {
         "year": year,
         "months": months,
         "span": span,
+        "thread": thread,
         "written": [],
         "mb": 0.0,
         "seconds": 0.0,
         "error": None,
     }
-    print(f"  {span} submitted ({len(months)} month(s))", flush=True)
+    print(f"  {span} submitted ({len(months)} month(s)){thread_tag}", flush=True)
     t0 = time.time()
     try:
 
         def progress(i, n, day):
-            print(f"  {span} day {i}/{n} ({day})", flush=True)
+            print(f"  {span} day {i}/{n} ({day}){thread_tag}", flush=True)
 
         with tempfile.TemporaryDirectory(prefix=f"era5_arco_{tag}_{year}_") as tmp:
             tmp_path = Path(tmp)
@@ -499,15 +542,20 @@ def main():
             result = future.result()
             done += 1
             span = result["span"]
+            thread_tag = f" (thread {result['thread']})"
             if result["error"] is None:
                 print(
                     f"[{done}/{len(chunks)}] {span} done in {result['seconds']:.0f}s "
-                    f"-> {len(result['written'])} file(s), {result['mb']:.0f} MB",
+                    f"-> {len(result['written'])} file(s), {result['mb']:.0f} MB"
+                    f"{thread_tag}",
                     flush=True,
                 )
             else:
                 failures.append((result["year"], result["months"], result["error"]))
-                print(f"[{done}/{len(chunks)}] {span} FAILED: {result['error']}", flush=True)
+                print(
+                    f"[{done}/{len(chunks)}] {span} FAILED: {result['error']}{thread_tag}",
+                    flush=True,
+                )
 
     if failures:
         print(
