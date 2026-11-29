@@ -22,9 +22,9 @@ test_years = [2024]
 # is absorbed into the correction where it occurs (standing caveat).
 
 [era5]
-path = "era5/CA_ON"
+path = "era5/CA"
 bbox = [-95.5, -74.0, 41.5, 49.0]
-file_tag = "CA_ON"
+file_tag = "CA"
 
 [correction]
 model = "affine-wind"

@@ -15,8 +15,9 @@ from `reports-public.ieso.ca` (the
 [source table](../guides/data-sources.md#source-urls)). Reproductions must carry
 the IESO copyright notice under the
 [IESO Terms of Use](https://www.ieso.ca/en/Terms-of-Use). Nothing from the
-raw reports is committed. ERA5 needs your own CDS account. The committed
-curation tables are:
+raw reports is committed. ERA5 is the shared Canada archive under `era5/CA`
+([Canada as province regions](../design/canada-provinces.md)); ARCO needs no
+account, CDS needs `~/.cdsapirc`. The committed curation tables are:
 
 - `configs/curation/ca_on_coord_overrides.csv`: hand-curated lon/lat when the
   GWPT name match fails, with a per-row `source_url`.
@@ -68,9 +69,10 @@ count, capacity, matched-curve count and any residual list written to
 
 ### Refresh
 
-- **New months:** re-run `scripts/fetch/ieso_on.py` and
-  `scripts/fetch/era5.py --region ca_on`; both skip existing files. A year
-  outside 2020-2024 needs `--years` on each fetch and on the processing step.
+- **New months:** re-run `scripts/fetch/ieso_on.py`; it skips existing files.
+  For ERA5, add any missing year to the Canada archive fetch below; never
+  fetch with `--region ca_on`. A year outside 2020-2024 also needs `--years`
+  on the IESO processing step.
 - **New plants:** fill `ca_on_coord_overrides.csv` (and optionally
   `ca_on_turbine_specs.csv`) from the residual file, then re-process.
 - **Dataset changes:** if monthly filenames 404, check the
@@ -78,14 +80,24 @@ count, capacity, matched-curve count and any residual list written to
 
 ## 2. ERA5
 
-Box `[-95.5, -74.0, 41.5, 49.0]` (Ontario wind footprint, including Bow Lake),
-written to `<input root>/era5/CA_ON/`, the config's ERA5 path. A large download
-may need `scripts/era5/combine.py --region ca_on`. The rest is in
-[Shared inputs](../guides/data-sources.md#3-shared-inputs-all-regions).
+Ontario slices the shared Canada box, `era5/CA`, to
+`bbox = [-95.5, -74.0, 41.5, 49.0]` (Ontario wind footprint, including Bow
+Lake). Fetch once for every Canadian province; do not use `--region ca_on`.
+Why provinces share one archive is in [Canada as province regions](../design/canada-provinces.md). Use either
+`scripts/fetch/era5.py` or `scripts/fetch/era5_arco.py` with the same
+parameters:
 
 ```bash
-python scripts/fetch/era5.py --region ca_on
+python scripts/fetch/era5_arco.py --code ca --file-tag CA \
+    --bbox -140 -52 41.5 60 \
+    --years 2020 2021 2022 2023 2024 \
+    --chunk-months 1 --workers 4
 ```
+
+`--years` lists every year; it is not a range. `--chunk-months 1` keeps
+memory bounded on the Canada box. Output lands under
+`<input-root>/era5/CA/`. Keep any earlier Ontario-only files in `era5/CA_ON`;
+never copy them into `era5/CA`.
 
 ## 3. Train and evaluate
 
