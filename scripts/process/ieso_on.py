@@ -1,5 +1,6 @@
 #!/usr/bin/env python
-"""Build the IESOOntarioSource inputs from the IESO downloads and the CWTD.
+"""Build the IESOOntarioSource inputs from the IESO downloads and the Canada
+Wind Turbine Database (CWTD).
 
 Reads (all local): the monthly GenOutputCapabilityMonth CSVs written by
 ``scripts/fetch/ieso_on.py`` under input/raw/ieso/, the Canadian Wind Turbine

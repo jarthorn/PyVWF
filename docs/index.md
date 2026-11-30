@@ -71,6 +71,7 @@ runbooks/nz
 runbooks/cl
 runbooks/ar
 runbooks/au_nem
+runbooks/ca_on
 runbooks/entsoe
 ```
 
@@ -83,6 +84,7 @@ design/limitations
 design/roughness-temporal-treatment
 design/undefined-roughness-in-complex-terrain
 design/ai-native-development
+design/canada-provinces
 ```
 
 ```{toctree}

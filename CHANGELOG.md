@@ -52,6 +52,9 @@ their observations are rebuilt.
 
 ### Added
 
+- **Ontario (`CA-ON`)**, a turbine-level region. Plant observations come from
+  IESO Generator Output and Capability, and plant coordinates and turbine
+  specifications come from the Canadian Wind Turbine Database.
 - **`scripts/fetch/era5_arco.py`**, an alternate ERA5 fetch from
   [ARCO-ERA5](https://github.com/google-research/arco-era5) on Google Cloud.
   Same file names, variable names, coordinate order and CLI shape as

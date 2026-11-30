@@ -10,8 +10,11 @@ document. There is no Canada-wide country-level region. The territories
 (Yukon, Northwest Territories, Nunavut) are out of scope.
 
 Ontario (`CA-ON`, adapter `ieso-on`) is the first. It uses the turbine-level
-branch with plant units from IESO Generator Output and Capability. Later
-provinces choose their branch from their own data: turbine-level where
+branch with plant units from IESO Generator Output and Capability. Its plant
+coordinates and turbine specifications come from the Canadian Wind Turbine
+Database (`input/reference/cwtd/`), the Canada-wide turbine register, which a
+later province can reuse. Later provinces choose their branch from their own
+data: turbine-level where
 per-unit series exist (for example Alberta / AESO), or the country-level
 branch for a provincial aggregate series
 ([A country-level region](../guides/adding-a-region.md#a-country-level-region)).
@@ -66,7 +69,7 @@ Each province's `[era5]` table points at the shared archive:
 ```toml
 [era5]
 path = "era5/CA"
-bbox = [lon_min, lon_max, lat_min, lat_max]   # this province's fleet
+bbox = [-95.5, -74.0, 41.5, 49.0]  # this province's fleet; each province sets its own
 file_tag = "CA"
 ```
 

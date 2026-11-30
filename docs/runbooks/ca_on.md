@@ -17,15 +17,16 @@ the IESO copyright notice under the
 [IESO Terms of Use](https://www.ieso.ca/en/Terms-of-Use). Nothing from the
 raw reports is committed. ERA5 is the shared Canada archive under `era5/CA`
 ([Canada as province regions](../design/canada-provinces.md)); ARCO needs no
-account, CDS needs `~/.cdsapirc`. The committed curation tables are:
+account, CDS needs `~/.cdsapirc`.
 
-- `configs/curation/ca_on_coord_overrides.csv`: hand-curated lon/lat when the
-  GWPT name match fails, with a per-row `source_url`.
-- `configs/curation/ca_on_fleet_exclusions.csv`: plants dropped from the fleet,
-  with reason and `source_url`.
-- `configs/curation/ca_on_turbine_specs.csv`: optional turbine specs (rotor,
-  count, hub height, manufacturer string) for curve assignment; each row needs
-  `source_url` and `confidence`.
+Coordinates, hub height, rotor, turbine count and the manufacturer string
+come from the Canadian Wind Turbine Database, committed at
+`input/reference/cwtd/` under the Open Government Licence – Canada. The record
+date, the file hash and the attribution statement are in
+[that directory's README](../../input/reference/cwtd/README.md). The one
+committed curation table is `configs/curation/ca_on_cwtd_projects.csv`: one
+row per IESO plant, naming the CWTD project prefix and, where the plant is
+only some of that project's turbines, a model. Each row has a `source_url`.
 
 ## Capacity-factor denominator
 
@@ -54,15 +55,32 @@ python scripts/process/ieso_on.py            # -> input/observations/turbine/CA-
 
 Processing keeps `Fuel Type == WIND`, melts Hour 1..24, converts
 `America/Toronto` (with daylight saving) to UTC monthly bins, builds the
-fleet from max Available Capacity, joins coordinates from GWPT (Canada
-operating projects), strips leading near-zero months, and assigns curves from
-the active library when `ca_on_turbine_specs.csv` supplies rotor and count,
-otherwise the uniform default. An unmatched plant without an override or
-exclusion stops the metadata write.
+fleet from max Available Capacity, and selects each plant's turbines from the
+Ontario rows of the CWTD workbook. Several plants may share one selection
+(a prefix, plus a model when the row names one). Each takes that selection's
+centroid, hub height and rotor. Its turbine count is the selection's count
+times its share of those plants' IESO capacity. Curves are then assigned from
+the active library. A plant keeps the default `--model` when its rotor or
+turbine count is not positive, or when no library curve is rated within half
+to twice its per-turbine rating. The report's `model_source` line counts each
+case. A selection missing coordinates, hub height, rotor or turbine count
+stops the metadata write. The capacity-factor denominator stays IESO's maximum
+Available Capacity. CWTD capacity is a cross-check: a plant whose IESO
+capacity differs from its share of the selection by more than
+`CAPACITY_MATCH_TOLERANCE` stops the metadata write.
 
-Then read `input/observations/turbine/CA-ON/join_report.md`: check the plant
-count, capacity, matched-curve count and any residual list written to
-`ca_on_coord_residual.csv`.
+A plant missing from the mapping also stops the metadata write.
+`ca_on_cwtd_residual.csv` lists it with the nearest Ontario CWTD projects by
+capacity.
+
+Then read `input/observations/turbine/CA-ON/join_report.md` from this run.
+Its plant count is also the stdout line `IESO wind plants`; compare it with
+the count you recorded from the previous run, and read the `model_source`
+counts. Once its arguments parse, a run removes any earlier report and
+metadata before it can exit, and writes the report only after every metadata
+check passes. The capacity gate is `CAPACITY_MATCH_TOLERANCE` (35%), which
+is wide, so read the differences: a gap of more than a few percent is a
+mapping to check before training.
 
 **Known exclusions.** Facilities under 20 MW and all distribution-connected
 (embedded) wind are outside the Generator Output and Capability report.
@@ -73,8 +91,12 @@ count, capacity, matched-curve count and any residual list written to
   For ERA5, add any missing year to the Canada archive fetch below; never
   fetch with `--region ca_on`. A year outside 2020-2024 also needs `--years`
   on the IESO processing step.
-- **New plants:** fill `ca_on_coord_overrides.csv` (and optionally
-  `ca_on_turbine_specs.csv`) from the residual file, then re-process.
+- **New plants:** add a row to `ca_on_cwtd_projects.csv` (the CWTD prefix, an
+  optional model, and a `source_url`), then re-process. A plant the mapping
+  does not name stops the write.
+- **A new CWTD workbook:** replace
+  `input/reference/cwtd/Wind_Turbine_Database_en.xlsx` and update that
+  directory's README in the same commit (record date, fetch date, sha256).
 - **Dataset changes:** if monthly filenames 404, check the
   [IESO Data Directory](https://www.ieso.ca/power-data/data-directory).
 
@@ -120,6 +142,6 @@ years 2020-2023 and test year 2024 with every result.
 ## 4. Curve-match audit
 
 After the first clean train run, add the run directory to `RUNS` in
-`scripts/analysis/curve_match_audit.py` and map `CA-ON` in `own_manufacturer`
-to `ca_on_turbine_specs.csv` (or `true_model` on the fleet) before quoting
-curve-match classes.
+`scripts/analysis/curve_match_audit.py` before quoting curve-match classes.
+`CA-ON` is already read from the fleet's `true_model` (the CWTD manufacturer
+and model).

@@ -106,8 +106,9 @@ source lacks them. The region-specific work:
   ≥20 MW), Eastern civil time with daylight saving → UTC bins. Capacity-factor
   denominator is each plant's maximum Available Capacity (MW) over the window
   (IESO's outage-aware capability for wind and solar), not the hour's
-  Available Capacity. Coordinates joined from GWPT; optional overrides and
-  turbine specs in `configs/curation/ca_on_*.csv`. Leading pre-operational
+  Available Capacity. Coordinates, hub height, rotor and turbine model come
+  from the Canadian Wind Turbine Database through
+  `configs/curation/ca_on_cwtd_projects.csv`. Leading pre-operational
   months stripped. Embedded (distribution-connected) wind is outside this
   report.
 - **Country-level (ENTSO-E)**: see §4.
@@ -221,6 +222,13 @@ spurious record is excluded in `configs/curation/gwpt_exclusions.csv`.
 Records the tracker leaves undated take a start year from
 `configs/curation/gwpt_start_years.csv` where a national register dates them;
 the rest are counted in every year.
+
+**Turbine register: Canadian Wind Turbine Database (CWTD).** Natural Resources
+Canada, under the Open Government Licence – Canada, at
+`input/reference/cwtd/`. One row per installed turbine: coordinates, hub
+height, rotor, manufacturer and model. Ontario's plant metadata is taken
+from the Ontario rows. The workbook, its record date and the attribution
+statement are in [its README](../../input/reference/cwtd/README.md).
 
 **Registers that date the tracker's records.** Written into
 `configs/curation/gwpt_start_years.csv` by

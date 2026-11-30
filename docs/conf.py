@@ -46,6 +46,9 @@ exclude_patterns = [
     # study's result is published in results.md, and its records leave at the
     # next archive tag (archive.md).
     "findings/**",
+    # Working plans are not published pages. An untracked plan is absent from
+    # CI but present in a local checkout, where -W would fail on it.
+    "**/*.plan.md",
 ]
 
 
