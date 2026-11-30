@@ -54,7 +54,7 @@ input/
   raw/<source>/                  upstream downloads (provenance): aemo, cammesa, cen, eia, emi, ons, repd
   era5/                          reanalysis, per region
   observations/{turbine,country}/  processed capacity factors the adapters read
-  reference/                     static shared lookups: shapes/, terrain/, gwpt/ (no curve tables: the open library is bundled)
+  reference/                     static shared lookups: shapes/, terrain/, gwpt/, cwtd/ (no curve tables: the open library is bundled)
   combined/                      alternate run root: same data via symlink + the merged (open+licensed) curve library
 ```
 

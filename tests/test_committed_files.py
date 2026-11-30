@@ -7,9 +7,11 @@ its rule existed, bypasses them silently. This checks the tracked tree against
 the rules instead.
 
 A small allowlist is force-added on purpose: the open library and the region
-shapes under ``input/reference/``, which ``/input`` would otherwise exclude. A
-new tracked file that the rules exclude fails here until it is either removed
-or added to the allowlist with a reason.
+shapes under ``input/reference/``, which ``/input`` would otherwise exclude,
+and the Canadian Wind Turbine Database workbook with its README. The database
+is Open Government Licence – Canada, so it may be redistributed; the README
+is its attribution. A new tracked file that the rules exclude fails here
+until it is either removed or added to the allowlist with a reason.
 """
 
 from __future__ import annotations
@@ -27,6 +29,9 @@ ALLOWED_DESPITE_IGNORE = {
     "input/README.md",
     "input/reference/shapes/country_shapes.geojson",
     "input/reference/shapes/offshore_shapes.geojson",
+    # CWTD workbook and the README that carries its OGL-Canada attribution.
+    "input/reference/cwtd/README.md",
+    "input/reference/cwtd/Wind_Turbine_Database_en.xlsx",
 }
 
 
