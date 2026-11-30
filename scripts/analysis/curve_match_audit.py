@@ -23,8 +23,9 @@ mismatch concentrated in a few large units is a different problem from one
 spread across many small ones.
 
 The unit's own manufacturer is read per region from what records it: the raw
-register for DK, DE and UK (``load_turbine_metadata``), ``true_model`` for NZ,
-``uswtdb_model`` for US, and the curated spec tables for AU-NEM, CL and AR.
+register for DK, DE and UK (``load_turbine_metadata``), ``true_model`` for NZ
+and CA-ON, ``uswtdb_model`` for US, and the curated spec tables for AU-NEM,
+CL and AR.
 Nothing records it for BR, so BR is wholly unverifiable. The source used is
 written to the output. The assigned model's manufacturer comes from the
 ``models.csv`` the run used, found by the sha256 in its manifest. That is a
@@ -145,7 +146,7 @@ def own_manufacturer(region: str, fleet: pd.DataFrame) -> tuple[pd.Series, str]:
         md = load_turbine_metadata(base)
         lut = md.assign(ID=md["ID"].astype(str)).set_index("ID")["manufacturer"]
         return ids.map(lut), f"load_turbine_metadata('{base}').manufacturer"
-    if base == "NZ":
+    if base in {"NZ", "CA-ON"}:
         return fleet["true_model"], "fleet true_model"
     if base == "US":
         return fleet["uswtdb_model"], "fleet uswtdb_model"
@@ -153,7 +154,6 @@ def own_manufacturer(region: str, fleet: pd.DataFrame) -> tuple[pd.Series, str]:
         "AU-NEM": "au_turbine_models.csv",
         "CL": "cl_turbine_specs.csv",
         "AR": "ar_turbine_specs.csv",
-        "CA-ON": "ca_on_turbine_specs.csv",
     }.get(base)
     if spec:
         s = pd.read_csv(Path("configs/curation") / spec)

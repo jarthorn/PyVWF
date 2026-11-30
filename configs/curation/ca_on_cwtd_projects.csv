@@ -1,0 +1,46 @@
+ID,cwtd_prefix,cwtd_model,source_url,note
+ADELAIDE,AWE,,https://www.ieso.ca/Power-Data/Supply-Overview/Transmission-Connected-Resources,IESO lists Adelaide Wind Energy Centre (2015).
+AMARANTH,MEL,,https://www.ieso.ca/Power-Data/Supply-Overview/Transmission-Connected-Resources,IESO lists Melancthon and Melancthon II under Amaranth; MEL is both phases.
+AMHERST ISLAND,AIW,,https://www.ieso.ca/Power-Data/Supply-Overview/Transmission-Connected-Resources,IESO lists Amherst Island Wind (2018).
+ARMOW,AMW,,https://www.ieso.ca/Power-Data/Supply-Overview/Transmission-Connected-Resources,IESO lists Armow Wind at 180 MW (2016). CWTD total project capacity is 179 MW; the rated kW cell is a range and is not summed.
+BELLE RIVER,BEL,,https://www.ieso.ca/Power-Data/Supply-Overview/Transmission-Connected-Resources,IESO lists Belle River Wind (2018).
+BLAKE,BLU,,https://www.ieso.ca/Power-Data/Supply-Overview/Transmission-Connected-Resources,IESO lists Bluewater Wind Energy Centre (Blake) (2014).
+BORNISH,BOR,,https://www.ieso.ca/Power-Data/Supply-Overview/Transmission-Connected-Resources,IESO lists Bornish Wind Energy Centre (2015).
+BOW LAKE,BOL,,https://www.ieso.ca/Power-Data/Supply-Overview/Transmission-Connected-Resources,IESO lists Bow Lake Phase 1 and 2b as one facility (2017). Shares BOL with BOW LAKE 2; the turbine count is this plant's share of their IESO capacity.
+BOW LAKE 2,BOL,,https://www.ieso.ca/Power-Data/Supply-Overview/Transmission-Connected-Resources,"Shares BOL with BOW LAKE. Same selection, scaled by this plant's share of their IESO capacity."
+CEDAR POINT 2,CED,,https://www.ieso.ca/Power-Data/Supply-Overview/Transmission-Connected-Resources,IESO lists Cedar Point Wind Power Project Phase II (2016).
+COMBER,COM,,https://www.ieso.ca/Power-Data/Supply-Overview/Transmission-Connected-Resources,IESO lists Comber Wind (2013).
+CRYSLER,NRW,,https://www.ieso.ca/Power-Data/Supply-Overview/Transmission-Connected-Resources,"IESO lists Nation Rise at 100 MW (2022), the wind farm at Crysler."
+DILLON,RWE,,https://www.ieso.ca/Power-Data/Supply-Overview/Transmission-Connected-Resources,IESO lists Raleigh Wind Energy Centre (Dillon) (2011).
+EAST LAKE,ELS,,https://www.ieso.ca/Power-Data/Supply-Overview/Transmission-Connected-Resources,IESO lists East Lake St. Clair (2014).
+ERIEAU,EUW,,https://www.ieso.ca/Power-Data/Supply-Overview/Transmission-Connected-Resources,IESO lists Erieau Wind (2014).
+GOSFIELDWGS,GOF,,https://www.ieso.ca/Power-Data/Supply-Overview/Transmission-Connected-Resources,IESO lists Gosfield Wind (2011).
+GOSHEN,GOS,,https://www.ieso.ca/Power-Data/Supply-Overview/Transmission-Connected-Resources,IESO lists Goshen Wind Energy Center (2015).
+GOULAIS,GWF,,https://www.ieso.ca/Power-Data/Supply-Overview/Transmission-Connected-Resources,IESO lists Goulais Wind Farm (2015).
+GRAND VALLEY 3,GVA,SWT 3.2-113,https://www.ieso.ca/Power-Data/Supply-Overview/Transmission-Connected-Resources,IESO lists Grand Valley Wind Farms (Phase 3) at 40 MW (2016). The SWT 3.2-113 turbines only; the SWT 2.3-101 turbines are the earlier phases.
+GRANDWF,GRW,,https://www.ieso.ca/Power-Data/Supply-Overview/Transmission-Connected-Resources,IESO lists Grand Renewable Energy Park (Grand WF) (2015).
+GREENWICH,GRE,,https://www.ieso.ca/Power-Data/Supply-Overview/Transmission-Connected-Resources,IESO lists Greenwich Wind Farm (2011).
+HENVEY NORTH,HIW,,https://www.ieso.ca/Power-Data/Supply-Overview/Transmission-Connected-Resources,IESO lists Henvey Inlet Wind Farm as one facility (2021). Shares HIW with HENVEY SOUTH; the turbine count is this plant's share of their IESO capacity. The centroid is the whole project.
+HENVEY SOUTH,HIW,,https://www.ieso.ca/Power-Data/Supply-Overview/Transmission-Connected-Resources,"Shares HIW with HENVEY NORTH. Same selection, scaled by this plant's share of their IESO capacity."
+JERICHO,JER,,https://www.ieso.ca/Power-Data/Supply-Overview/Transmission-Connected-Resources,IESO lists Jericho Wind Energy Centre (2015).
+K2WIND,KII,,https://www.ieso.ca/Power-Data/Supply-Overview/Transmission-Connected-Resources,IESO lists K2 Wind Project (2015).
+KINGSBRIDGE,KIN,,https://www.ieso.ca/Power-Data/Supply-Overview/Transmission-Connected-Resources,IESO lists Kingsbridge (2006).
+LANDON,SAW,,https://www.ieso.ca/Power-Data/Supply-Overview/Transmission-Connected-Resources,"IESO lists Adelaide Wind Power (Landon) (2015), not the Adelaide Wind Energy Centre."
+MCLEANSMTNWF-LT.AG_T1,MCM,,https://www.ieso.ca/Power-Data/Supply-Overview/Transmission-Connected-Resources,IESO lists McLean's Mountain Wind Farm (2014).
+NORTH KENT,NRK,,https://www.ieso.ca/Power-Data/Supply-Overview/Transmission-Connected-Resources,IESO lists North Kent Wind 1 (2018).
+PAROCHES,PAR,,https://www.ieso.ca/Power-Data/Supply-Overview/Transmission-Connected-Resources,IESO lists Pointe Aux Roches Wind Farm (Paroches) (2013).
+PORT BURWELL,ERS,,https://www.ieso.ca/Power-Data/Supply-Overview/Transmission-Connected-Resources,IESO lists Erie Shores Wind Farm (Port Burwell) (2006).
+PORTALMA-T1,PAM,,https://www.ieso.ca/Power-Data/Supply-Overview/Transmission-Connected-Resources,IESO lists Kruger Energy Port Alma (T1) Wind Project (Portalma T1) (2008).
+PORTALMA-T3,CHA,,https://www.ieso.ca/Power-Data/Supply-Overview/Transmission-Connected-Resources,IESO lists Kruger Energy Chatham Wind (Portalma T3) (2010).
+PRINCEFARM,PWE,,https://www.ieso.ca/Power-Data/Supply-Overview/Transmission-Connected-Resources,IESO lists Prince Wind and Prince II; PWE is both phases.
+RAILBEDWF-LT.AG_SR,SKW,,https://www.ieso.ca/Power-Data/Supply-Overview/Transmission-Connected-Resources,IESO lists South Kent Wind (Railbed) (2014).
+RIPLEY SOUTH,RIP,,https://www.ieso.ca/Power-Data/Supply-Overview/Transmission-Connected-Resources,IESO lists Ripley Wind (2007).
+ROMNEY,RMN,,https://www.ieso.ca/Power-Data/Supply-Overview/Transmission-Connected-Resources,IESO lists Romney Wind Energy Centre (2023).
+SANDUSK-LT.AG_T1,PDN,,https://www.ieso.ca/Power-Data/Supply-Overview/Transmission-Connected-Resources,IESO lists Port Dover and Nanticoke Wind Projects (2014).
+SHANNON,DUF,,https://www.ieso.ca/Power-Data/Supply-Overview/Transmission-Connected-Resources,IESO lists Dufferin Wind Power (Shannon) (2015).
+SPENCE,TAL,,https://www.ieso.ca/Power-Data/Supply-Overview/Transmission-Connected-Resources,IESO lists Talbot Wind Farm (Spence) (2010).
+SUMMERHAVEN,SMH,,https://www.ieso.ca/Power-Data/Supply-Overview/Transmission-Connected-Resources,IESO lists Summerhaven Wind Energy Centre (2014).
+UNDERWOOD,UWF,,https://www.ieso.ca/Power-Data/Supply-Overview/Transmission-Connected-Resources,IESO lists Enbridge Ontario Wind Farm (Underwood) (2009).
+WEST LINCOLN NRWF,NIA,,https://www.ieso.ca/Power-Data/Supply-Overview/Transmission-Connected-Resources,IESO lists Niagara Region Wind Farm (2017).
+WOLFE ISLAND,WOL,,https://www.ieso.ca/Power-Data/Supply-Overview/Transmission-Connected-Resources,IESO lists Wolfe Island Wind Farm (2009).
+ZURICH,GBW,,https://www.ieso.ca/Power-Data/Supply-Overview/Transmission-Connected-Resources,IESO lists Grand Bend Wind Farm (Zurich) (2016). The CWTD turbine named Zurich is a separate 0.8 MW machine.

@@ -13,9 +13,10 @@ Decisions baked into the finalisation, documented in the region config:
   converts to UTC before binning: ``time_convention = "utc-monthly-bins"``.
 - **Nameplate from max Available Capacity.** Monthly CF uses each plant's
   maximum Available Capacity over the window as the denominator.
-- **Metadata from the generation stream, coordinates from GWPT.** IESO rows
-  carry the generator name and Available Capacity; coordinates are joined
-  from the Global Wind Power Tracker in the processing step.
+- **Metadata from the generation stream and the CWTD.** IESO rows carry the
+  generator name and Available Capacity. Coordinates, hub height, rotor,
+  turbine count and ``true_model`` come from the Canadian Wind Turbine
+  Database, through ``configs/curation/ca_on_cwtd_projects.csv``.
 """
 
 from __future__ import annotations

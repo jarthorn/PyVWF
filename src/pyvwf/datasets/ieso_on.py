@@ -3,8 +3,8 @@
 Pure frame-to-frame logic for ``scripts/process/ieso_on.py``: melting the
 monthly Generator Output and Capability CSVs into hourly rows, converting
 Eastern civil time (with daylight saving) to UTC, computing monthly capacity
-factors, and emitting the source metadata contract once coordinates are
-joined from an external register.
+factors, and emitting the source metadata contract from a Canadian Wind
+Turbine Database selection.
 
 Everything here takes and returns DataFrames so it is testable without the
 raw IESO files; file I/O lives in the script.
@@ -20,25 +20,22 @@ Two facts shape the design:
   ``Hour N`` are ``America/Toronto`` clock time. Hour 1 is 00:00-01:00 on the
   delivery date. Hours the clocks skip become NaT and are dropped; the
   repeated autumn hour is read as its first occurrence.
-- **Nameplate from Available Capacity.** For wind, IESO publishes Available
-  Capacity (capability after outages and derates, before fuel) rather than
-  Capability. The capacity-factor denominator is each plant's **maximum**
-  Available Capacity over the processing window, converted to kW, not the
-  hour's Available Capacity (which would absorb outages into the
-  denominator). Output is operational metering, net of station use.
+- **The denominator is Available Capacity.** For wind, IESO publishes
+  Available Capacity (capability after outages and derates, before fuel)
+  rather than Capability. The capacity-factor denominator is each plant's
+  **maximum** Available Capacity over the processing window, converted to kW,
+  not the hour's Available Capacity (which would absorb outages into the
+  denominator). Output is operational metering, net of station use. The
+  turbine database's capacity is only a cross-check on that figure.
 """
 
 from __future__ import annotations
 
-from typing import cast
-
-from collections.abc import Sequence
 from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
 
-from pyvwf.datasets.gwpt import plant_key
 from pyvwf.datasets.monthly import (  # noqa: F401 - re-exported names
     DEFAULT_MIN_COVERAGE,
     coverage_mean,
@@ -50,34 +47,31 @@ from pyvwf.datasets.monthly import (  # noqa: F401 - re-exported names
 #: Zone of IESO Delivery Date + Hour N: Eastern civil time, with daylight saving.
 ONTARIO_TIMEZONE = ZoneInfo("America/Toronto")
 
-#: Words ignored when joining IESO generator names to GWPT project names.
-IGNORED_NAME_WORDS = frozenset(
-    {
-        "WIND",
-        "FARM",
-        "ENERGY",
-        "POWER",
-        "PROJECT",
-        "ONTARIO",
-        "LP",
-        "INC",
-        "LTD",
-        "LIMITED",
-        "THE",
-        "AND",
-        "OF",
-    }
-)
+#: CWTD ``Province_Territory`` for Ontario. Prefixes such as ``AMW`` recur in
+#: other provinces, so a selection never searches the whole workbook.
+CWTD_PROVINCE = "Ontario"
 
-#: Fractional capacity agreement required to confirm a GWPT name match.
+#: Largest fractional gap still accepted between a plant's IESO capacity and
+#: its share of the selected turbines' CWTD capacity. A wider gap stops the
+#: metadata write: the mapping has the wrong project, or the wrong share of it.
 CAPACITY_MATCH_TOLERANCE = 0.35
 
 HOUR_COLS = [f"Hour {n}" for n in range(1, 25)]
 
-
-def on_plant_key(name: str) -> str:
-    """The Ontario join key: :func:`plant_key` with :data:`IGNORED_NAME_WORDS`."""
-    return plant_key(name, IGNORED_NAME_WORDS)
+_SPEC_COLUMNS = [
+    "ID",
+    "lon",
+    "lat",
+    "height",
+    "diameter",
+    "n_turbines",
+    "true_model",
+    "cwtd_prefix",
+    "cwtd_model",
+    "cwtd_mw",
+    "capacity_diff",
+]
+_RESIDUAL_COLUMNS = ["ID", "site_name", "capacity_mw", "candidates"]
 
 
 def local_to_utc(timestamps: pd.Series) -> pd.Series:
@@ -223,70 +217,245 @@ def monthly_cf_from_hourly(
     return wide_monthly(coverage_mean(plant_hours, samples_per_day=24, min_coverage=min_coverage))
 
 
+def select_cwtd_plants(
+    fleet: pd.DataFrame,
+    cwtd: pd.DataFrame,
+    mapping: pd.DataFrame,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Select each plant's Ontario turbines from the mapping.
+
+    The workbook is filtered to :data:`CWTD_PROVINCE` first, so a prefix that
+    also exists in another province cannot match. A mapping row may name a
+    model; only turbines of that model are selected. Several plants may share
+    one selection. Each takes its centroid, hub height and rotor. Its turbine
+    count, and the CWTD capacity it is checked against, are the selection's
+    figures times its share of the sharing plants' IESO capacity, which keeps
+    the per-turbine rating the same for every plant in the selection.
+
+    A plant with no mapping row, or whose prefix (and model) selects nothing,
+    is left out of the specs and listed in the residual with the nearest
+    Ontario projects by capacity. :func:`build_on_metadata` then refuses to
+    write. The capacity gap itself is checked there, not here, so a caller can
+    read every plant's difference before deciding.
+
+    Args:
+        fleet: One row per plant, with ``ID``, ``site_name`` and
+            ``capacity_mw``.
+        cwtd: A frame from :func:`pyvwf.datasets.cwtd.load_cwtd`, including
+            ``prefix``.
+        mapping: ``ID``, ``cwtd_prefix``, ``cwtd_model``. A blank model means
+            the whole prefix.
+
+    Returns:
+        ``(specs, residual)``. ``specs`` has one row per selected plant,
+        including ``capacity_diff``, the absolute fractional gap. ``residual``
+        has the plants that were not selected.
+    """
+    if "prefix" not in cwtd.columns:
+        raise ValueError("CWTD frame has no prefix column; read it with load_cwtd")
+    required = {"ID", "cwtd_prefix", "cwtd_model"}
+    missing_cols = required - set(mapping.columns)
+    if missing_cols:
+        raise ValueError(f"CWTD mapping is missing columns: {sorted(missing_cols)}")
+    table = mapping.copy()
+    table["ID"] = table["ID"].astype(str).str.strip()
+    table["cwtd_prefix"] = table["cwtd_prefix"].astype(str).str.strip()
+    table["cwtd_model"] = table["cwtd_model"].fillna("").astype(str).str.strip()
+    table = table[table["ID"] != ""]
+    duplicated = table.loc[table["ID"].duplicated(keep=False), "ID"].unique().tolist()
+    if duplicated:
+        raise ValueError(f"CWTD mapping lists {duplicated[:10]} more than once. One row per plant.")
+    table = table.set_index("ID")
+    ontario = cwtd[cwtd["Province_Territory"].astype(str).str.strip() == CWTD_PROVINCE]
+
+    project_rows = []
+    for prefix, sub in ontario.groupby("prefix", sort=False):
+        totals = pd.to_numeric(sub["Total Project Capacity (MW)"], errors="coerce")
+        totals = totals.dropna().drop_duplicates()
+        project_rows.append(
+            {
+                "prefix": str(prefix),
+                "project": " | ".join(sorted(set(sub["Project Name"].astype(str)))),
+                "cap": float(totals.sum()) if len(totals) else float("nan"),
+            }
+        )
+    projects = pd.DataFrame(project_rows, columns=["prefix", "project", "cap"])
+
+    def nearest(capacity_mw: float, missing: str) -> str:
+        parts = [missing] if missing else []
+        if len(projects) and pd.notna(capacity_mw):
+            ranked = projects.assign(gap=(projects["cap"] - capacity_mw).abs()).nsmallest(3, "gap")
+            parts.append(
+                "; ".join(
+                    f"{row.project} [{row.prefix}] ({row.cap:g} MW)" for row in ranked.itertuples()
+                )
+            )
+        return "; ".join(part for part in parts if part)
+
+    residual_rows = []
+    grouped: dict[tuple[str, str], list[dict]] = {}
+    for plant in fleet.to_dict("records"):
+        plant_id = str(plant["ID"]).strip()
+        capacity_mw = plant["capacity_mw"]
+        capacity_mw = float(capacity_mw) if pd.notna(capacity_mw) else float("nan")
+        if plant_id not in table.index:
+            residual_rows.append(
+                {
+                    "ID": plant_id,
+                    "site_name": plant["site_name"],
+                    "capacity_mw": capacity_mw,
+                    "candidates": nearest(capacity_mw, ""),
+                }
+            )
+            continue
+        row = table.loc[plant_id]
+        grouped.setdefault((str(row["cwtd_prefix"]), str(row["cwtd_model"])), []).append(
+            {"ID": plant_id, "site_name": plant["site_name"], "capacity_mw": capacity_mw}
+        )
+
+    spec_rows = []
+    for (prefix, model), plants in grouped.items():
+        turbines = ontario[ontario["prefix"].astype(str) == prefix]
+        if model:
+            turbines = turbines[turbines["Model"].astype(str).str.strip() == model]
+        if turbines.empty:
+            missing = f"no Ontario CWTD turbines for prefix {prefix} {model}".strip()
+            for plant in plants:
+                residual_rows.append(
+                    {
+                        "ID": plant["ID"],
+                        "site_name": plant["site_name"],
+                        "capacity_mw": plant["capacity_mw"],
+                        "candidates": nearest(plant["capacity_mw"], missing),
+                    }
+                )
+            continue
+        # One geometry for the whole selection. Counts and the capacity check
+        # are then scaled, so two plants on identical turbines keep one
+        # per-turbine rating between them.
+        n_turbines = len(turbines)
+        # A model filter sums those turbines' rated kW, because the project
+        # total includes the other models (Grand Valley phase 3). Otherwise
+        # the project's stated total is the cross-check: derating means it is
+        # not the sum of the ratings, and some ratings are ranges (Armow).
+        if model:
+            rated = pd.to_numeric(turbines["Turbine Rated Capacity (kW)"], errors="coerce")
+            cwtd_mw = float(rated.sum()) / 1000.0
+        else:
+            totals = pd.to_numeric(turbines["Total Project Capacity (MW)"], errors="coerce")
+            totals = totals.dropna().drop_duplicates()
+            cwtd_mw = float(totals.sum()) if len(totals) else float("nan")
+        height = pd.to_numeric(turbines["Hub Height (m)"], errors="coerce").mean()
+        diameter = pd.to_numeric(turbines["Rotor Diameter (m)"], errors="coerce").mean()
+        # mode() sorts ties, so a mixed project does not depend on row order.
+        labels = (
+            turbines["Manufacturer"].fillna("").astype(str).str.strip()
+            + " "
+            + turbines["Model"].fillna("").astype(str).str.strip()
+        ).str.strip()
+        labels = labels[labels != ""]
+        true_model = "" if labels.empty else str(labels.mode().iat[0])
+        lon = float(turbines["Longitude"].mean())
+        lat = float(turbines["Latitude"].mean())
+        share_base = sum(p["capacity_mw"] for p in plants if pd.notna(p["capacity_mw"]))
+        for plant in plants:
+            cap = plant["capacity_mw"]
+            fraction = cap / share_base if share_base and pd.notna(cap) else float("nan")
+            count = n_turbines * fraction
+            share = cwtd_mw * fraction
+            # A zero IESO capacity has no fractional gap to report.
+            diff = abs(cap - share) / cap if cap and pd.notna(fraction) else float("nan")
+            spec_rows.append(
+                {
+                    "ID": plant["ID"],
+                    "lon": lon,
+                    "lat": lat,
+                    "height": height,
+                    "diameter": diameter,
+                    "n_turbines": count,
+                    "true_model": true_model,
+                    "cwtd_prefix": prefix,
+                    "cwtd_model": model,
+                    "cwtd_mw": share,
+                    "capacity_diff": diff,
+                }
+            )
+
+    by_id = {row["ID"]: row for row in spec_rows}
+    fleet_ids = fleet["ID"].astype(str).str.strip()
+    ordered = [by_id[plant_id] for plant_id in fleet_ids if plant_id in by_id]
+    specs = pd.DataFrame(ordered, columns=_SPEC_COLUMNS)
+    residual = pd.DataFrame(residual_rows, columns=_RESIDUAL_COLUMNS)
+    return specs, residual
+
+
 def build_on_metadata(
     fleet: pd.DataFrame,
-    coords: pd.DataFrame,
+    specs: pd.DataFrame,
     *,
-    height: float,
     model: str,
-    exclude: Sequence[str] = (),
-    specs: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
-    """Emit the IESOOntarioSource metadata contract from the fleet + coordinates.
+    """Emit the IESOOntarioSource metadata contract from a CWTD selection.
 
-    Coordinates are not in the IESO GOC files, so they are joined from
-    ``coords`` (GWPT plus overrides). ``height``/``model`` are uniform
-    defaults unless ``specs`` supplies rotor, count and hub height for
-    :func:`assign_curves_from_library`.
+    ``specs`` is the frame :func:`select_cwtd_plants` returns. Every fleet
+    plant must have a selection, and each selection's CWTD capacity must agree
+    with the plant's IESO capacity within :data:`CAPACITY_MATCH_TOLERANCE`.
+    Hub height, rotor, count and ``true_model`` come from the selection.
+    ``height_source`` is ``cwtd``. ``model`` is the default curve, replaced by
+    :func:`assign_curves_from_library` where the rotor and count can be matched.
 
-    A plant that survives to here with no coordinate is a hard error.
+    The capacity-factor denominator stays the fleet's maximum Available
+    Capacity. The CWTD figure is not written as capacity.
     """
     from pyvwf.datasets.curve_assignment import assign_curves_from_library
 
     metadata = fleet.copy()
-    metadata["ID"] = metadata["ID"].astype(str)
-    coords = coords.copy()
-    coords["ID"] = coords["ID"].astype(str)
-    metadata = metadata.merge(coords[["ID", "lon", "lat"]], on="ID", how="left")
+    metadata["ID"] = metadata["ID"].astype(str).str.strip()
+    specs = specs.copy()
+    if "capacity_diff" not in specs.columns:
+        raise ValueError("CWTD specs have no capacity_diff column")
+    if "ID" not in specs.columns:
+        specs["ID"] = pd.Series(dtype=str)
+    specs["ID"] = specs["ID"].astype(str).str.strip()
 
-    uncoordinated = metadata[metadata["lon"].isna() | metadata["lat"].isna()]
-    uncoordinated = uncoordinated[~uncoordinated["ID"].isin(set(exclude))]
-    if len(uncoordinated):
+    missing = metadata.loc[~metadata["ID"].isin(set(specs["ID"])), "site_name"]
+    if len(missing):
         raise ValueError(
-            f"{len(uncoordinated)} Ontario wind plants have no coordinate after the "
-            f"GWPT join and are not in the exclude list: "
-            f"{uncoordinated['site_name'].tolist()[:10]}. Add them to "
-            "configs/curation/ca_on_coord_overrides.csv or the exclude list."
+            f"{len(missing)} Ontario wind plants have no CWTD selection: "
+            f"{missing.tolist()[:10]}. Add them to "
+            "configs/curation/ca_on_cwtd_projects.csv, or correct the prefix."
         )
-    metadata = metadata[metadata["lon"].notna() & metadata["lat"].notna()].copy()
+    diff = pd.to_numeric(specs["capacity_diff"], errors="coerce")
+    bad = specs.loc[diff.isna() | (diff > CAPACITY_MATCH_TOLERANCE)]
+    if len(bad):
+        detail = ", ".join(f"{row.ID} ({row.capacity_diff:.1%})" for row in bad.itertuples())
+        raise ValueError(
+            f"{len(bad)} Ontario wind plants differ from their CWTD capacity by more than "
+            f"{CAPACITY_MATCH_TOLERANCE:.0%}: {detail}."
+        )
+
+    metadata = metadata.merge(
+        specs[["ID", "lon", "lat", "height", "diameter", "n_turbines", "true_model"]],
+        on="ID",
+        how="left",
+    )
+    incomplete = metadata[
+        metadata["lon"].isna()
+        | metadata["lat"].isna()
+        | metadata["height"].isna()
+        | metadata["diameter"].isna()
+        | metadata["n_turbines"].isna()
+    ]
+    if len(incomplete):
+        raise ValueError(
+            "CWTD selection is missing coordinates, hub height, rotor or count for "
+            f"{incomplete['site_name'].tolist()[:10]}."
+        )
     metadata["capacity"] = pd.to_numeric(metadata["capacity_mw"], errors="coerce") * 1000.0
     metadata["type"] = "onshore"
-    metadata["height"] = float(height)
-    metadata["height_source"] = "default-uniform"
+    metadata["height_source"] = "cwtd"
     metadata["model"] = model
     metadata["model_source"] = "default-uniform"
-    metadata["true_model"] = ""
-    metadata["n_turbines"] = np.nan
-    metadata["diameter"] = np.nan
-
-    if specs is not None and len(specs):
-        plant_specs = specs.copy()
-        plant_specs["ID"] = plant_specs["ID"].astype(str)
-        for spec_column, metadata_column in (
-            ("rotor_diameter_m", "diameter"),
-            ("turbine_count", "n_turbines"),
-            ("hub_height_m", "height"),
-            ("model_string", "true_model"),
-        ):
-            if spec_column in plant_specs.columns:
-                spec_by_id = plant_specs.set_index("ID")[spec_column]
-                has_spec = metadata["ID"].isin(spec_by_id.index)
-                metadata.loc[has_spec, metadata_column] = spec_by_id.reindex(
-                    metadata.loc[has_spec, "ID"]
-                ).to_numpy()
-                if metadata_column == "height":
-                    metadata.loc[has_spec, "height_source"] = "curated-specs"
-
     metadata = assign_curves_from_library(metadata, fallback_model=model)
     return metadata[
         [
@@ -305,74 +474,3 @@ def build_on_metadata(
             "diameter",
         ]
     ].reset_index(drop=True)
-
-
-def match_coordinates(fleet: pd.DataFrame, gwpt: pd.DataFrame, overrides: pd.DataFrame):
-    """Match each plant to a GWPT farm for coordinates, confirmed by capacity.
-
-    An override row wins. Otherwise an exact key match, then a substring match
-    either way, accepted only when capacities agree within
-    :data:`CAPACITY_MATCH_TOLERANCE`.
-
-    Returns:
-        ``(coords, residual)`` as for the Chile join.
-    """
-    override_lonlat = (
-        dict(
-            zip(
-                overrides["ID"].astype(str),
-                zip(overrides["lon"].astype(float), overrides["lat"].astype(float)),
-            )
-        )
-        if len(overrides)
-        else {}
-    )
-    matched_rows, residual_rows = [], []
-    for f in fleet.itertuples():
-        plant_id = str(f.ID)
-        capacity_mw = cast(float, f.capacity_mw)
-        name_key = on_plant_key(cast(str, f.site_name))
-        if plant_id in override_lonlat:
-            override_lon, override_lat = override_lonlat[plant_id]
-            matched_rows.append((plant_id, override_lon, override_lat, "override"))
-            continue
-        candidates = gwpt[gwpt["norm"] == name_key]
-        if not len(candidates):
-            candidates = gwpt[
-                gwpt["norm"].apply(lambda x: bool(x) and (x in name_key or name_key in x))
-            ]
-        if len(candidates) and pd.notna(capacity_mw):
-            candidates = candidates.assign(
-                dcap=(candidates["cap"] - capacity_mw).abs() / capacity_mw
-            )
-            best_match = candidates.nsmallest(1, "dcap").iloc[0]
-            if best_match["dcap"] <= CAPACITY_MATCH_TOLERANCE:
-                matched_rows.append(
-                    (
-                        plant_id,
-                        best_match["Longitude"],
-                        best_match["Latitude"],
-                        best_match["Project Name"],
-                    )
-                )
-                continue
-        nearest_by_capacity = (
-            gwpt.assign(dcap=(gwpt["cap"] - capacity_mw).abs()).nsmallest(3, "dcap")
-            if pd.notna(capacity_mw)
-            else gwpt.head(3)
-        )
-        residual_rows.append(
-            {
-                "ID": plant_id,
-                "site_name": f.site_name,
-                "capacity_mw": capacity_mw,
-                "candidates": "; ".join(
-                    f"{project['Project Name']} ({project['cap']}MW "
-                    f"@{project['Latitude']:.3f},{project['Longitude']:.3f})"
-                    for _, project in nearest_by_capacity.iterrows()
-                ),
-            }
-        )
-    coords = pd.DataFrame(matched_rows, columns=["ID", "lon", "lat", "gwpt_name"])
-    residual = pd.DataFrame(residual_rows, columns=["ID", "site_name", "capacity_mw", "candidates"])
-    return coords, residual
