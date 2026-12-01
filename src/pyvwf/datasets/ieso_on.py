@@ -54,7 +54,7 @@ CWTD_PROVINCE = "Ontario"
 #: Largest fractional gap still accepted between a plant's IESO capacity and
 #: its share of the selected turbines' CWTD capacity. A wider gap stops the
 #: metadata write: the mapping has the wrong project, or the wrong share of it.
-CAPACITY_MATCH_TOLERANCE = 0.35
+CAPACITY_MATCH_TOLERANCE = 0.05
 
 HOUR_COLS = [f"Hour {n}" for n in range(1, 25)]
 

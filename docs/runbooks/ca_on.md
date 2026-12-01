@@ -78,7 +78,7 @@ Its plant count is also the stdout line `IESO wind plants`; compare it with
 the count you recorded from the previous run, and read the `model_source`
 counts. Once its arguments parse, a run removes any earlier report and
 metadata before it can exit, and writes the report only after every metadata
-check passes. The capacity gate is `CAPACITY_MATCH_TOLERANCE` (35%), which
+check passes. The capacity gate is `CAPACITY_MATCH_TOLERANCE` (5%), which
 is wide, so read the differences: a gap of more than a few percent is a
 mapping to check before training.
 
