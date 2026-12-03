@@ -60,3 +60,23 @@ These apply to the milestone 1 output, the uncorrected capacity factor.
 - **Coastal cells may select sea points.** With no land or sea mask, a coastal CODERS cell can report an offshore ERA5 point, which is usually windier than the onshore area. 229 of the 2,984 cells have only offshore area.
 - **The southernmost row has fewer candidates.** The ERA5 download stops at 41.5°N, so cells centred on 41.5°N lack their southern ERA5 row and get 6 or 8 candidates instead of 9 or 12.
 - **A future fleet, not a historic one.** The 5.5 MW, 175 m rotor turbine represents projects built since 2020, so the data suits modelling future fleets better than historic ones.
+
+# Usage
+
+From the repository root, on a clean tree, write one weather year:
+
+```
+python scripts/dev/run_locked.py -- .venv/bin/python scripts/era2coders/uncorrected_cf.py --year 2021
+```
+
+`scripts/dev/run_locked.py` refuses to start when `git status` reports a dirty tree, so the manifest can record `git_dirty: false`. `--year` is required. The other arguments:
+
+- `--band-rows` defaults to 10, the number of CODERS latitude rows loaded at once. That default is `DEFAULT_BAND_ROWS` in `uncorrected_cf.py`; the comment above it records the memory measurement. A smaller value lowers the memory of each load.
+- `--era5-dir` defaults to `input/era5/CA`.
+- `--grid` defaults to `scripts/era2coders/input/grid_cell_info.csv`.
+- `--output-root` defaults to `output/era2coders/uncorrected`.
+- `--overwrite` replaces the year's three output files when they already exist. Without it, an existing year exits with status 1 and the files stay as they are.
+
+The run writes `output/era2coders/uncorrected/<year>/wind_capacity_factor_<year>.csv` (see Output Format), `selected_points.csv` and `run_manifest.json`. It prints the minimum, median and maximum annual mean capacity factor, the five highest and five lowest cells with their province, and the counts of speeds past the curve's limit, undefined speeds, candidates dropped for undefined wind, and the largest capacity-factor overshoot before clipping. The manifest stores the same summary.
+
+A year that is missing, gapped or duplicated exits with status 1 and prints the fetch command under Input Data, with `--years` set to the requested year.
