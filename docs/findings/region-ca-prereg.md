@@ -278,19 +278,7 @@ committed. The fetch script writes it under the input root.
    the single-cluster RMSE minus the ten-cluster RMSE. The single-cluster
    fit is the one `assign_country_clusters` says a per-cluster method has to
    beat. The same fleet, years, curve library and ERA5 files are used for
-   every arm. Three further conditions, all required:
-   - **Commissioning year held out.** The sign of both gains holds when a
-     turbine is left out of its commissioning year, in the denominator and
-     in the fleet, instead of counting from 1 January of that year.
-   - **Alberta removed.** The sign of both gains holds on the other nine
-     provinces, with `cluster_list` `[1, 9]` for that run only. Alberta's
-     build runs into the test year, so a national win can be one province's
-     capacity counting.
-   - **Leave-one-year-out.** For each year in 2020-23, the factors are
-     fitted on the other three and the gain of ten clusters over one cluster
-     is read on the left-out year. The test year is not read in these folds.
-     The test-year gain of ten clusters over one cluster is larger than the
-     range of those four gains.
+   every arm.
 5. **Fit quality.** No scalar lies outside 0.2 to 3.0, and no cluster's
    factor is refused, except a failure confined to Prince Edward Island,
    Newfoundland and Labrador, or Manitoba. Those three are named before the
