@@ -28,6 +28,7 @@ import pyvwf.wind as wind
 from pyvwf.data import (
     cluster_train_set,
     country_obs_is_per_cluster,
+    fleet_in_service,
     format_bc_factors,
 )
 from pyvwf.metrics import weighted_mean_by
@@ -185,22 +186,29 @@ def _fit_offsets(
     A small row count runs sequentially, silently: it is faster that way. A
     missing ``dask.distributed`` (the ``parallel`` extra) or a cluster that
     fails to start also runs sequentially, with a ``RuntimeWarning``, so a
-    request for workers that cannot be met says so. A failure once the
+    request for workers that cannot be met says so.     A failure once the
     workers are running, such as a worker running out of memory, propagates:
     until 2026-10-16 every failure re-ran the fit sequentially, so a crash
     looked like a slow run.
+
+    A fleet with ``commissioning_year`` is restricted to the turbines in
+    service in the row's year. That is the set the scalar was averaged over.
 
     Returns:
         A ``Series`` of offsets indexed like ``valid``.
     """
 
-    def _sequential() -> pd.Series:
-        return valid.apply(
-            correction.find_offset,
-            args=(clus_info, reanalysis, power_curves),
+    def _one(row: pd.Series, fleet: pd.DataFrame, wind: Any, curves: pd.DataFrame) -> float:
+        return correction.find_offset(
+            row,
+            fleet_in_service(fleet, int(row["year"])),
+            wind,
+            curves,
             seasons=seasons,
-            axis=1,
         )
+
+    def _sequential() -> pd.Series:
+        return valid.apply(lambda row: _one(row, clus_info, reanalysis, power_curves), axis=1)
 
     workers = int(os.environ.get("PYVWF_OFFSET_WORKERS", "0") or "0")
     if workers <= 1 or len(valid) < _PARALLEL_OFFSET_MIN_ROWS:
@@ -221,9 +229,7 @@ def _fit_offsets(
 
     def _fit_partition(df, clus_arg, reanalysis_arg, power_curves_arg):
         return df.apply(
-            correction.find_offset,
-            args=(clus_arg, reanalysis_arg, power_curves_arg),
-            seasons=seasons,
+            lambda row: _one(row, clus_arg, reanalysis_arg, power_curves_arg),
             axis=1,
         )
 
@@ -464,12 +470,14 @@ class AffineWindCorrection(CorrectionModel):
                     (train_bias_df["year"] == period["year"])
                     & (train_bias_df[time_res] == period[time_res])
                 ]
+                # The scalar was averaged over the turbines in service this
+                # year. The offset is solved on that set.
                 offsets = correction.find_offsets_country_level(
                     year=period["year"],
                     time_slice=period[time_res],
                     obs_country_cf=period_data["obs"].iloc[0],
                     scalars_by_cluster=dict(zip(period_data["cluster"], period_data["scalar"])),
-                    turb_info=clus_info,
+                    turb_info=fleet_in_service(clus_info, int(period["year"])),
                     reanalysis=reanalysis,
                     powerCurveFile=power_curves,
                     seasons=seasons,

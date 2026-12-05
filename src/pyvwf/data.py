@@ -272,6 +272,10 @@ def train_set(
         sim_long["year"] = sim_long["time"].dt.year.astype(int)
         sim_long["month"] = sim_long["time"].dt.month.astype(int)
         sim_long = sim_long[["year", "month", "ID", "sim"]]
+        # The year's pairs are the turbines in service that year. The offset
+        # search re-simulates that same set. A fleet with no commissioning
+        # year keeps the frame simulate_wind just produced.
+        sim_long = _pairs_in_service(sim_long, turb_info)
 
         if zonal:
             # Each grid point takes its own zone's observation, so every cluster
@@ -471,6 +475,11 @@ def val_obs_and_fleet(
         # Same fleet preparation as train_set: evaluation must score the fleet
         # training was fitted on, not a superset of it.
         turb_info = prepare_country_fleet(turb_info, power_curves, fix_turb)
+        # The test year is scored on the turbines in service that year. A zonal
+        # series is reduced with those capacities, so the observation's
+        # denominator is the same set.
+        if year_test is not None:
+            turb_info = fleet_in_service(turb_info, int(year_test))
 
         if "cluster" in obs_country.columns:
             # A zonal run is scored on the same national aggregate a national
@@ -497,6 +506,51 @@ def val_obs_and_fleet(
     obs_cf = obs_cf.set_index("ID").transpose().rename_axis("time").reset_index()
 
     return obs_cf, turb_info
+
+
+def fleet_in_service(turb_info: pd.DataFrame, year: int) -> pd.DataFrame:
+    """The turbines in service for one calendar year.
+
+    A fleet with no ``commissioning_year`` column is returned unchanged, the
+    same object. Shipped country grids have no such column, and their factors
+    must not move. Where the column is present, a turbine is in service from
+    its commissioning year onward, that year included. A missing or
+    unparseable year is not in service: the comparison that keeps a turbine is
+    ``commissioning_year <= year``.
+
+    The year's cluster mean and the offset search both use this set, and so
+    does a country evaluation of ``year``.
+
+    Args:
+        turb_info: Fleet or grid points. ``commissioning_year`` is optional.
+        year: The calendar year being simulated.
+
+    Returns:
+        The turbines whose output counts for ``year``.
+    """
+    if "commissioning_year" not in turb_info.columns:
+        return turb_info
+    commissioned = pd.to_numeric(turb_info["commissioning_year"], errors="coerce")
+    keep = commissioned.notna() & (commissioned <= int(year))
+    return turb_info.loc[keep.to_numpy()].reset_index(drop=True)
+
+
+def _pairs_in_service(gen_cf: pd.DataFrame, turb_info: pd.DataFrame) -> pd.DataFrame:
+    """Pair rows whose turbine is in service in that row's year.
+
+    A fleet with no ``commissioning_year`` is returned unchanged, the same
+    object, so the pairs a country grid already produces are left as they are.
+    """
+    if "commissioning_year" not in turb_info.columns or "year" not in gen_cf.columns:
+        return gen_cf
+    parts: list[pd.DataFrame] = []
+    for year, group in gen_cf.groupby("year", sort=False):
+        # groupby types its key as any hashable; the column is a calendar year.
+        keep = set(fleet_in_service(turb_info, cast(int, year))["ID"].astype(str))
+        parts.append(group.loc[group["ID"].astype(str).isin(keep)])
+    if not parts:
+        return gen_cf.iloc[0:0].copy()
+    return pd.concat(parts, ignore_index=True)
 
 
 def cluster_train_set(
@@ -526,6 +580,12 @@ def cluster_train_set(
     points all carry the same capacity the two agree, which is why the
     inconsistency stayed invisible.
 
+    Where ``turb_info`` carries ``commissioning_year``, a turbine is left out
+    of a year's mean until that year (:func:`fleet_in_service`). The
+    observation and the simulation of the year are averaged over the turbines
+    that remain, which is the set the offset search is given. A fleet without
+    the column is averaged as it always was.
+
     Args:
         gen_cf: Paired training frame with ``year``, the ``time_res`` column,
             ``obs``, ``sim``, and ``ID``.
@@ -550,6 +610,7 @@ def cluster_train_set(
         # For country-level: gen_cf has columns [year, time_res, obs, sim, ID]
         # turb_info has cluster assignments for each ID
         turb_info = assign_country_clusters(turb_info, num_clu)
+        gen_cf = _pairs_in_service(gen_cf, turb_info)
 
         # Merge cluster info with gen_cf. A caller can pass gen_cf with a
         # per-period ``capacity`` already on it (the removed legacy path did);
