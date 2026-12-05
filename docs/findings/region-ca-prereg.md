@@ -216,18 +216,51 @@ harness writes for a zonal country run. The uncorrected arm, the
 single-cluster arm and the ten-cluster arm use the same weights. It is not a
 sum of provincial generation.
 
-1. **Capacity audit, before any fit.** For each province and each year from
-   2020 through 2024, the in-service register capacity is within 10% of a
-   published installed-capacity figure for that province and year. The 10%
-   is the tolerance at which the per-year weighting study stopped
-   ([`../results.md`](../results.md#per-year-fleet-weighting)). The published
-   figure is not taken from the Canadian Wind Turbine Database, and its
-   source is named in this section before the audit is run. A province-year
-   outside 10% stops the study. In the same pass, each province's mean
-   capacity factor over the training years is inside 0.08 to 0.50 and no
-   month is above 1, the floors in `pyvwf.loaders.country_obs_checks`,
-   applied per province because that check is wrong on a stacked frame. No
-   correction is fitted.
+**Capacity reference.** Statistics Canada table 25-10-0022-01, *Installed
+plants, annual generating capacity by type of electricity generation*.
+Documentation:
+<https://www150.statcan.gc.ca/t1/tbl1/en/tv.action?pid=2510002201>. The bulk
+file is `25100022-eng.zip`
+(<https://www150.statcan.gc.ca/n1/tbl/csv/25100022-eng.zip>). The extract read
+for this registration has file time 2026-10-19 and reference years 2006
+through 2025. The audit selects on column names, which in that file sit at
+the stated letters:
+
+| Column | Letter in this extract | Kept value |
+|---|---|---|
+| `GEO` | B | The ten provinces. |
+| `Class of electricity producer` | D | `Total all classes of electricity producer` |
+| `Type of electricity generation` | E | `Wind power turbine` |
+| `UOM` | F | `Kilowatts` only. Any other unit stops the audit. |
+| `VALUE` | L | Annual installed capacity. `SCALAR_FACTOR` is `units`. |
+
+The kept series is the same producer class as the generation series. `VALUE`
+is kilowatts. The register side of the comparison is the sum of in-service
+turbine ratings, also in kilowatts. A province-year with no `VALUE` stops the
+study. In this extract every province has a value for each year 2020 through
+2024.
+
+The table is the Annual Electric Power Generating Stations Survey (survey
+2193). It records plant capacity at the output terminals of the generating
+units. It is not taken from the Canadian Wind Turbine Database, which sums
+turbine ratings, so the audit is not the register compared with itself. The
+Canada row equals the ten provinces plus the territories that report wind, in
+each year 2020 through 2024. It is not a provincial figure, and the audit
+does not use it. Redistribution follows the Statistics Canada Open Licence:
+"Source: Statistics Canada, Table 25-10-0022-01." Nothing from the file is
+committed. The fetch script writes it under the input root.
+
+1. **Capacity audit, after the Statistics Canada inputs and before any fit.**
+   For each province and each year from 2020 through 2024, the in-service
+   register capacity is within 10% of the capacity reference for that
+   province and year. The 10% is the tolerance at which the per-year
+   weighting study stopped
+   ([`../results.md`](../results.md#per-year-fleet-weighting)). A
+   province-year outside 10% stops the study. In the same pass, each
+   province's mean capacity factor over the training years is inside 0.08 to
+   0.50 and no month is above 1, the floors in
+   `pyvwf.loaders.country_obs_checks`, applied per province because that
+   check is wrong on a stacked frame. No correction is fitted.
 2. **Uncorrected spread, before any fit.** From the uncorrected run only,
    each province's monthly bias over the training years. The study stops
    when the range of the ten provincial mean biases is smaller than the
@@ -272,8 +305,9 @@ dropped. The single-cluster numbers are still reported.
 
 ## How it would be built
 
-Three commits, if the proposal is accepted, and then the training run. This
-document is not one of them. The run is not a commit.
+Three commits, if the proposal is accepted. Gate 1 is read after the second
+and before the third. The training run follows the third commit. This
+document is not one of the commits. The audit and the run are not commits.
 
 1. The commissioning filter, with the firing test and the unchanged-fleet
    test. `data.py` is the module. A year is simulated for the turbines in
@@ -286,7 +320,16 @@ document is not one of them. The run is not a commit.
    `configs/regions/ca.toml`, and the shipped-config count in
    `tests/test_harness_regions.py`. Processing tests cover the producer-class
    and wind filters, a non-MWh unit, a span, a missing `STATUS`, and the
-   denominator. The fast set runs them. No training run is in this commit.
+   denominator. The fast set runs them. The fetch script also writes
+   `25100022-eng.zip`. That file is the capacity reference, not an
+   observation series, so the processing tests stay on the generation file.
+   No training run is in this commit.
+
+   Gate 1 is run after this commit and before commit 3. It compares the
+   in-service capacities from this processing with the capacity reference
+   the fetch wrote, and it reads the training-year capacity-factor check in
+   the same pass. No correction is fitted. If gate 1 stops the study, commit
+   3 is not started.
 3. One year at a time in `train_set`, which is the code the Canada run will
    call. For `obs_level = "country"` it passes `years=None`, so `prep_era5`
    opens every file in the archive and `.load()`s the whole window before the
