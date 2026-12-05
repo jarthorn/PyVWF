@@ -180,6 +180,14 @@ ids are fixed, in the order
 collapses every turbine to one cluster. The value 10 keeps the provinces.
 Any other value raises, which is the country-level rule.
 
+Processing writes those ids as a `cluster` column on the fleet file and on
+the observation files. `Province_Territory` maps onto the list above, and
+the same id is written on a turbine and on its province's observations.
+The country-level path reads `cluster` from those files and does not assign
+one. A fleet file without the column is refused at load, and an observation
+file without it is read as one national series. A province outside the ten
+fails processing, and no row is written without a `cluster`.
+
 The correction model is `affine-wind`. The time slices in the config are
 `fixed` and `season`, with the same month lists as `CA-ON`. The gate reads
 `fixed` only. `season` is reported and does not decide.
@@ -307,9 +315,10 @@ document is not one of the commits. The audit and the run are not commits.
    `scripts/process/statcan_ca.py`, the `statcan-ca` adapter,
    `configs/regions/ca.toml`, and the shipped-config count in
    `tests/test_harness_regions.py`. Processing tests cover the producer-class
-   and wind filters, a non-MWh unit, a span, a missing `STATUS`, and the
-   denominator. The fast set runs them. The fetch script also writes
-   `25100022-eng.zip`. That file is the capacity reference, not an
+   and wind filters, a non-MWh unit, a span, a missing `STATUS`, the
+   denominator, and `cluster` on the fleet and observation outputs, with
+   British Columbia written as 1. The fast set runs them. The fetch script
+   also writes `25100022-eng.zip`. That file is the capacity reference, not an
    observation series, so the processing tests stay on the generation file.
    No training run is in this commit.
 
