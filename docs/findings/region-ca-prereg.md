@@ -8,8 +8,8 @@ ERA5 archive. Training years 2020-23, test year 2024. Terms follow
 `../CONTEXT.md`.
 
 **Question.** Does an affine correction fitted per province, on Statistics
-Canada utility wind and the Canadian Wind Turbine Database, lower the
-capacity-weighted national error in the test year relative to both the
+Canada wind generation, all producer classes, and the Canadian Wind Turbine
+Database, lower the capacity-weighted national error in the test year relative to both the
 uncorrected run and a single national cluster, with no degenerate fit?
 
 This document is the proposal. It does not change
@@ -60,7 +60,7 @@ column names, which in that file sit at the stated letters:
 
 | Column | Letter in this extract | Kept value |
 |---|---|---|
-| `Class of electricity producer` | D | `Electricity producers, electric utilities` |
+| `Class of electricity producer` | D | `Total all classes of electricity producer` |
 | `Type of electricity generation` | E | `Wind power turbine` |
 | `UOM` | F | `Megawatt hours` only. Any other unit fails the processing step. |
 | `VALUE` | L | Monthly generation. `SCALAR_FACTOR` is `units`. |
@@ -77,27 +77,20 @@ measurement and is not the national series. The national series, for the
 single-cluster fit and for the national metric, is the ten provinces summed.
 
 Months with `STATUS` of `x` or `..` have no `VALUE`. They stay missing. They
-are not filled with zero. In this extract those months for utility wind are
-Manitoba and New Brunswick in 2008-09, Newfoundland and Labrador in 2008-09,
-and Yukon. British Columbia's utility wind series starts at 2016-01, so
-every province has a series through this window. The suppressed months fall
+are not filled with zero. In this extract those months for the total class
+are Manitoba and New Brunswick in 2008-09, Newfoundland and Labrador in
+2008-09, and Yukon. British Columbia's series starts at 2016-01, so every
+province has a series through this window. The suppressed months fall
 outside it. The rule stays in the processing anyway.
 
-**Industrial wind is not an empty class.** The other producer class,
-`Electricity producers, industries`, has utility-excluded wind generation in
-this extract through 2026-09. For Canada it is 589,290 MWh in 2023 against
-39,067,684 MWh of utility wind (1.5%), and 324,666 MWh in 2024 against
-45,518,548 MWh (0.7%). In 2024 the industrial megawatt hours are in Quebec
-(98,647), Ontario (93,152), Saskatchewan (61,064), Nova Scotia (31,351) and
-Alberta (27,061), with 1 MWh in British Columbia and the rest in the
-Northwest Territories. The filter keeps utilities only, as specified. The
-register has no owner class, so a mine turbine that is still in the fleet
-inflates that province's capacity-factor denominator by a constant. The
-scalar can absorb a constant. The audit gate below is what catches a
-denominator that is wrong by more than a constant of this size.
+The register includes industrial turbines, and it records no owner class that
+could separate them. The generation series is therefore the total producer
+class, utilities and industries together. A utilities-only series would leave
+industrial generation out of the observations while those turbines stayed in
+the capacity-factor denominator.
 
-Territorial utility wind is 3,451 MWh in 2023 and 10,529 MWh in 2024, under
-0.03% of the Canada utility total in 2024. The territories stay out of the
+Territorial wind on this series is 16,994 MWh in 2023 and 23,919 MWh in 2024,
+under 0.06% of the Canada total in 2024. The territories stay out of the
 region, as [`../design/canada-provinces.md`](../design/canada-provinces.md)
 already says.
 
@@ -155,9 +148,9 @@ unchanged, land in the same commit.
 Two Quebec turbines at Raglan Mine sit at about 61.7°N, north of the shared
 ERA5 box, whose north edge is 60°N. They are excluded, along with every
 turbine at latitude above 60. The run does not set `allow_extrapolation`.
-Both are 3 MW mine turbines (2014 and 2018), so the exclusion also takes the
-one industrial site the register locates inside a province. Territorial
-turbines, 12 rows and 17.6 MW, are excluded with the territories.
+Both are 3 MW mine turbines (2014 and 2018). Their generation stays in
+Quebec's total, and their 6 MW stays out of the fleet. Territorial turbines,
+12 rows and 17.6 MW, are excluded with the territories.
 
 Curve assignment reuses `assign_curves_from_library`, as New Zealand's
 processing does. A turbine that cannot be matched is given the default curve
@@ -202,7 +195,8 @@ fetched with `--region ca`, for the reason that page gives.
 The window is the same four years as `CA-ON`, so Ontario's cluster is
 reported beside that region's plant-level result. The two measure different
 fleets. `CA-ON` is IESO plants of at least 20 MW, and this run is every
-in-service register turbine in Ontario against the provincial utility series.
+in-service register turbine in Ontario against the provincial series, which
+includes industrial generation.
 The comparison does not choose the cluster count or the time slice.
 
 The series is already monthly, in calendar months, as Argentina's is. There
@@ -213,45 +207,102 @@ recorded on the region, as the Australian one is.
 ## Gates
 
 Read in order. A later gate is not read if an earlier one has already
-stopped the study.
+stopped the study. A province is not dropped and the rest fitted: `cluster_list`
+is `[1, 10]`, and any other count raises, so a missing province stops the
+study rather than changing the count after the audit.
 
-1. **Audit, before any fit.** For each province, over the training years, the
-   mean capacity factor is inside 0.08 to 0.50 and no month is above 1.
-   These are the floors in `pyvwf.loaders.country_obs_checks`, applied per
-   province because that check is wrong on a stacked per-cluster frame (its
-   own note on `SE-BZ`). A province outside the floors is dropped and named.
-   Fewer than 8 provinces remaining stops the study. No fit is run.
-2. **The stamp.** After the commissioning filter, the real-data stamp is
+The national number in every comparison is the capacity-weighted RMSE the
+harness writes for a zonal country run. The uncorrected arm, the
+single-cluster arm and the ten-cluster arm use the same weights. It is not a
+sum of provincial generation.
+
+1. **Capacity audit, before any fit.** For each province and each year from
+   2020 through 2024, the in-service register capacity is within 10% of a
+   published installed-capacity figure for that province and year. The 10%
+   is the tolerance at which the per-year weighting study stopped
+   ([`../results.md`](../results.md#per-year-fleet-weighting)). The published
+   figure is not taken from the Canadian Wind Turbine Database, and its
+   source is named in this section before the audit is run. A province-year
+   outside 10% stops the study. In the same pass, each province's mean
+   capacity factor over the training years is inside 0.08 to 0.50 and no
+   month is above 1, the floors in `pyvwf.loaders.country_obs_checks`,
+   applied per province because that check is wrong on a stacked frame. No
+   correction is fitted.
+2. **Uncorrected spread, before any fit.** From the uncorrected run only,
+   each province's monthly bias over the training years. The study stops
+   when the range of the ten provincial mean biases is smaller than the
+   median, across provinces, of the within-province standard deviation of
+   the monthly bias. The provinces then do not differ by enough for ten
+   clusters to earn a lower error than one.
+3. **The stamp.** After the commissioning filter, the real-data stamp is
    unchanged for every existing row. A moved pin stops the study. The filter
    has leaked into a fleet that should not see it.
-3. **Skill, on the test year, time slice `fixed`.** The ten-cluster
-   corrected national RMSE is lower than the uncorrected national RMSE, and
-   lower than the single-cluster corrected national RMSE. Both comparisons
-   are on the same fleet, the same years, the same curve library and the same
-   ERA5 files. The single-cluster fit is the one
-   `assign_country_clusters` says a per-cluster method has to beat.
-4. **Fit quality.** No cluster's factor is refused, and no scalar lies
-   outside 0.2 to 3.0. A lower RMSE with a degenerate fit is a negative
-   result. The factors are not reused. This is the rule in
+4. **Skill, on the test year, time slice `fixed`.** Both gains are resolved
+   by the country-level resampling in `pyvwf.harness.bootstrap`: 1,000 paired
+   draws of the 12 test-year months, seed 0. The gain is a difference of
+   RMSE on the same drawn months. The 95% interval on the uncorrected RMSE
+   minus the ten-cluster RMSE lies above zero, and so does the interval on
+   the single-cluster RMSE minus the ten-cluster RMSE. The single-cluster
+   fit is the one `assign_country_clusters` says a per-cluster method has to
+   beat. The same fleet, years, curve library and ERA5 files are used for
+   every arm. Three further conditions, all required:
+   - **Commissioning year held out.** The sign of both gains holds when a
+     turbine is left out of its commissioning year, in the denominator and
+     in the fleet, instead of counting from 1 January of that year.
+   - **Alberta removed.** The sign of both gains holds on the other nine
+     provinces, with `cluster_list` `[1, 9]` for that run only. Alberta's
+     build runs into the test year, so a national win can be one province's
+     capacity counting.
+   - **Leave-one-year-out.** For each year in 2020-23, the factors are
+     fitted on the other three and the gain of ten clusters over one cluster
+     is read on the left-out year. The test year is not read in these folds.
+     The test-year gain of ten clusters over one cluster is larger than the
+     range of those four gains.
+5. **Fit quality.** No scalar lies outside 0.2 to 3.0, and no cluster's
+   factor is refused, except a failure confined to Prince Edward Island,
+   Newfoundland and Labrador, or Manitoba. Those three are named before the
+   run as small fleets: a failure there is reported as a small-fleet failure
+   and does not by itself fail this gate. A failure in any other province
+   does. A lower RMSE with a degenerate fit is a negative result, and the
+   factors are not reused. This is the rule in
    [`../design/limitations.md`](../design/limitations.md).
 
-The kill criterion is any of gates 3 or 4 failing. The provincial design is
-dropped. The single-cluster run's numbers are still reported.
+The kill criterion is any of gates 4 or 5 failing. The provincial design is
+dropped. The single-cluster numbers are still reported.
 
 ## How it would be built
 
-Two commits, if the proposal is accepted. Neither is this document.
+Three commits, if the proposal is accepted, and then the training run. This
+document is not one of them. The run is not a commit.
 
-1. The commissioning filter in the country-level cluster mean, with the
-   firing test and the unchanged-fleet test. `data.py` is the module. Then
+1. The commissioning filter, with the firing test and the unchanged-fleet
+   test. `data.py` is the module. A year is simulated for the turbines in
+   service that year, and the same set is used for the scalar and the offset.
+   Nothing in this commit is Canada-specific. Then
    `python scripts/dev/stamp.py realdata`.
-2. The region: `src/pyvwf/datasets/statcan_ca.py` (filters, the capacity
-   factor, the commissioning parse), `scripts/fetch/statcan_ca.py`,
-   `scripts/process/statcan_ca.py`, the `statcan-ca` adapter, `configs/regions/ca.toml`,
-   and the shipped-config count in `tests/test_harness_regions.py`. Processing
-   tests cover the utility and wind filters, a non-MWh unit, a span, a
-   missing `STATUS`, and the denominator. The fast set runs them. The fit
-   itself is not in the fast set.
+2. The Statistics Canada inputs: `src/pyvwf/datasets/statcan_ca.py` (filters,
+   the capacity factor, the commissioning parse), `scripts/fetch/statcan_ca.py`,
+   `scripts/process/statcan_ca.py`, the `statcan-ca` adapter,
+   `configs/regions/ca.toml`, and the shipped-config count in
+   `tests/test_harness_regions.py`. Processing tests cover the producer-class
+   and wind filters, a non-MWh unit, a span, a missing `STATUS`, and the
+   denominator. The fast set runs them. No training run is in this commit.
+3. One year at a time in `train_set`, which is the code the Canada run will
+   call. For `obs_level = "country"` it passes `years=None`, so `prep_era5`
+   opens every file in the archive and `.load()`s the whole window before the
+   daily mean. The function then keeps monthly capacity factors. Evaluation
+   already loads its one test year. `train_set` calls `prep_era5` once per
+   calendar year, with the `years` argument it already has, simulates that
+   year through the filter from the first commit, keeps the monthly means,
+   and drops the year. `prep_era5` documents that one year matches the same
+   year cut from a longer read, because derived roughness is filled within
+   the calendar year. The fast test shows one call per year, and that the
+   concatenated monthly means match one multi-year call on a fixture that
+   fits in memory. Then `python scripts/dev/stamp.py realdata`.
+
+The Canada training run comes after these three. It is started from the
+repository root, through `scripts/dev/run_locked.py`, and it uses the
+year-at-a-time path so the four training years are not in memory together.
 
 `docs/guides/data-sources.md`, a runbook, and the sentence in
 `../design/canada-provinces.md` wait until the region is actually added. A
