@@ -27,6 +27,7 @@ from pyvwf.sources.european import EuropeanTurbineSource
 from pyvwf.sources.ieso_on import IESOOntarioSource
 from pyvwf.sources.in_memory import InMemoryCountrySource
 from pyvwf.sources.ons_br import ONSBrazilSource
+from pyvwf.sources.statcan_ca import StatcanCaSource
 from pyvwf.sources.windstats import WindStatsSource
 
 __all__ = [
@@ -48,5 +49,6 @@ __all__ = [
     "IESOOntarioSource",
     "InMemoryCountrySource",
     "ONSBrazilSource",
+    "StatcanCaSource",
     "WindStatsSource",
 ]

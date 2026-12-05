@@ -43,6 +43,7 @@ from pyvwf.sources import (
     EntsoeFileSource,
     EntsoeZonalFileSource,
     ObservationSource,
+    StatcanCaSource,
     get_source,
 )
 
@@ -93,13 +94,17 @@ def resolve_source(
 ) -> ObservationSource:
     """Resolve the region's observation source from the registry by name.
 
-    Country-level file-backed regions ("entsoe-country", "entsoe-zonal") read a
-    different file per split, so the source is built per split; turbine-level
-    sources ignore the split and are resolved by country from the registry.
+    Country-level file-backed regions ("entsoe-country", "entsoe-zonal",
+    "statcan-ca") read a different file per split, so the source is built per
+    split; turbine-level sources ignore the split and are resolved by country
+    from the registry.
     """
-    if spec.source in ("entsoe-country", "entsoe-zonal"):
-        cls = EntsoeFileSource if spec.source == "entsoe-country" else EntsoeZonalFileSource
-        return cls(spec.code, split, spec.train_years, spec.test_years[0])
+    if spec.source == "entsoe-country":
+        return EntsoeFileSource(spec.code, split, spec.train_years, spec.test_years[0])
+    if spec.source == "entsoe-zonal":
+        return EntsoeZonalFileSource(spec.code, split, spec.train_years, spec.test_years[0])
+    if spec.source == "statcan-ca":
+        return StatcanCaSource(spec.code, split, spec.train_years, spec.test_years[0])
     return get_source(spec.source, spec.code)
 
 

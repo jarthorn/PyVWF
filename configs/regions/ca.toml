@@ -1,0 +1,44 @@
+# Region config for the multi-region validation harness (docs/design/harness.md).
+# Seasons are EXPLICIT month lists, the same months as CA-ON. Ontario is
+# Northern Hemisphere, and Canada uses that same list.
+
+[region]
+code = "CA"
+name = "Canada (ten provinces)"
+
+[observations]
+source = "statcan-ca"
+obs_level = "country"
+obs_unit = "country"
+train_years = [2020, 2023]
+test_years = [2024]
+# Statistics Canada table 25-10-0015-01 is monthly generation, already in
+# calendar months, so there is no timezone conversion. Simulated capacity
+# factors are UTC month bins. The two differ by the offset at each edge, a
+# few hours of a month.
+# The series is metered generation, utilities and industries together, so
+# curtailment is in it. The correction absorbs curtailment (standing caveat,
+# as for AU-NEM).
+# ERA5 is the shared Canada archive. Do not fetch it with --region ca.
+time_convention = "calendar-month"
+
+[era5]
+path = "era5/CA"
+# Ten provinces' fleet after dropping the territories and latitude above 60:
+# about lon -128.08..-52.97, lat 42.00..55.84. One 0.25 degree margin, rounded
+# outward, and inside the Canada box [-140.0, -52.0, 41.5, 60.0].
+bbox = [-128.33, -52.72, 41.75, 56.09]
+file_tag = "CA"
+
+[correction]
+model = "affine-wind"
+# 1 collapses every turbine to one cluster. 10 keeps the provinces. Any other
+# value raises: the country-level path does not cluster.
+cluster_list = [1, 10]
+time_slices = ["fixed", "season"]
+
+[seasons]
+winter = [12, 1, 2]
+spring = [3, 4, 5]
+summer = [6, 7, 8]
+autumn = [9, 10, 11]

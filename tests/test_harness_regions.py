@@ -157,11 +157,12 @@ def shipped(name: str) -> RegionSpec:
 
 def test_all_shipped_configs_load():
     paths = sorted(CONFIG_DIR.glob("*.toml"))
-    assert len(paths) == 20
+    assert len(paths) == 21
     specs = [load_region(p) for p in paths]
     # Codes stay unique even for variant regions over the same country: ES-WS
-    # is Spain through WindStats, SE-BZ is Sweden through per-zone observations.
-    assert len({s.code for s in specs}) == 20
+    # is Spain through WindStats, SE-BZ is Sweden through per-zone observations,
+    # and CA is the ten provinces beside the turbine-level CA-ON.
+    assert len({s.code for s in specs}) == 21
 
 
 def test_shipped_granularity_classification():
@@ -192,6 +193,14 @@ def test_shipped_granularity_classification():
     ca_on = shipped("ca_on")
     assert ca_on.obs_unit == "plant"  # IESO reports per facility (plant)
     assert ca_on.obs_level == "turbine"
+    ca = shipped("ca")
+    assert ca.obs_unit == "country"  # one series per province, read as country-level
+    assert ca.obs_level == "country"
+    assert ca.source == "statcan-ca"
+    assert ca.cluster_list == (1, 10)
+    assert ca.train_years == (2020, 2023)
+    assert ca.test_years == (2024,)
+    assert ca.time_convention == "calendar-month"
     for name in ("fr", "be", "no", "se", "es", "it", "pt", "ie"):
         spec = shipped(name)
         assert spec.obs_level == "country"
