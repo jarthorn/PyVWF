@@ -15,11 +15,15 @@ See docs/results.md#the-country-level-estimator.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import pytest
+import xarray as xr
 
 import pyvwf.data as data
+from pyvwf.era5 import prep_era5
 import pyvwf.harness.corrections as harness_corrections
 from pyvwf.data import (
     _country_cluster_means,
@@ -527,6 +531,91 @@ def test_train_set_without_commissioning_year_keeps_every_pair(
     gen_cf, _, _, _ = train_set("ZZ", True, obs_level="country", source=source, era5_dir="stubbed")
 
     assert set(gen_cf["ID"]) == {"early", "late"}
+
+
+def test_country_training_reads_one_year_at_a_time(tmp_path, monkeypatch, power_curve):
+    """Each calendar year is loaded on its own, and the months match one read.
+
+    The archive holds both years in one file. Derived roughness is filled
+    within the calendar year, so the concatenated months equal one multi-year
+    call. The late turbine is out of 2015, which is the commissioning filter
+    on this path.
+    """
+    era5_dir = tmp_path / "era5"
+    _write_two_year_era5(era5_dir / "era5.nc")
+    calls: list = []
+    real = prep_era5
+
+    def spy(*args, **kwargs):
+        calls.append(kwargs.get("years"))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(data, "prep_era5", spy)
+    monkeypatch.setattr(data, "load_power_curves", lambda: power_curve)
+    times = _two_year_times()
+    fleet = pd.DataFrame(
+        {
+            "ID": ["early", "late"],
+            "lat": [55.0, 55.5],
+            "lon": [8.0, 8.5],
+            "height": [100.0, 100.0],
+            "model": ["GE.1.5sle", "GE.1.5sle"],
+            "capacity": [1000.0, 3000.0],
+            "cluster": [0, 0],
+            "commissioning_year": [2014, 2016],
+        }
+    )
+    source = InMemoryCountrySource(fleet, pd.DataFrame({"capacity_factor": 0.4}, index=times))
+
+    gen_cf, turb_info, reanalysis, _ = train_set(
+        "ZZ", True, obs_level="country", source=source, era5_dir=era5_dir
+    )
+
+    assert calls == [(2015, 2015), (2016, 2016)]
+    assert set(gen_cf.loc[gen_cf["year"] == 2015, "ID"]) == {"early"}
+    assert set(gen_cf.loc[gen_cf["year"] == 2016, "ID"]) == {"early", "late"}
+
+    whole = real("ZZ", True, True, era5_dir=era5_dir, roughness="derived")
+    expected = data._country_simulated_months(whole, turb_info, power_curve)
+    pd.testing.assert_frame_equal(
+        gen_cf[["year", "month", "ID", "sim"]].reset_index(drop=True),
+        expected.reset_index(drop=True),
+    )
+    xr.testing.assert_equal(reanalysis, whole)
+    assert reanalysis.attrs == whole.attrs
+
+
+def _two_year_times() -> pd.DatetimeIndex:
+    """The last two days of 2015 and the first two of 2016, with no gap.
+
+    A daily resample of a series that jumps from January to January fills
+    every day between them. Real ERA5 does not have that gap, and neither
+    does this fixture.
+    """
+    return pd.date_range("2015-12-30", periods=48, freq="h").append(
+        pd.date_range("2016-01-01", periods=48, freq="h")
+    )
+
+
+def _write_two_year_era5(path: Path) -> None:
+    times = _two_year_times()
+    lats = np.array([55.0, 55.5])
+    lons = np.array([8.0, 8.5])
+    shape = (len(times), len(lats), len(lons))
+    speed = np.where(times.year.to_numpy() == 2016, 10.0, 6.0)
+    wind = np.broadcast_to(speed[:, None, None], shape).copy()
+    path.parent.mkdir(parents=True)
+    # 10 m wind is 0.7 of the 100 m wind, so the log profile has a roughness
+    # below 1 m and the derivation keeps it.
+    xr.Dataset(
+        {
+            "u100": (("time", "lat", "lon"), wind),
+            "v100": (("time", "lat", "lon"), wind * 0.5),
+            "u10": (("time", "lat", "lon"), wind * 0.7),
+            "v10": (("time", "lat", "lon"), wind * 0.35),
+        },
+        coords={"time": times, "lat": lats, "lon": lons},
+    ).to_netcdf(path)
 
 
 def _zonal_observations():

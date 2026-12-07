@@ -48,13 +48,15 @@ Examples:
 """
 
 import math
+from pathlib import Path
 from typing import cast
 
 import numpy as np
 import pandas as pd
+import xarray as xr
 
 import pyvwf.wind as wind
-from pyvwf.era5 import prep_era5
+from pyvwf.era5 import era5_sources, prep_era5
 from pyvwf.clustering import cluster_turbines
 import pyvwf.correction as correction
 from pyvwf.curves import load_power_curves
@@ -210,8 +212,10 @@ def train_set(
             files' whole extent.
         train_years: Inclusive window forwarded to :func:`prep_country` for
             turbine-level observations, and to :func:`prep_era5` so only those
-            years are read. Default None keeps the source's own default window
-            and reads the whole record.
+            years are read. Default None keeps the source's own default window.
+            A turbine-level read then takes the whole record. A country-level
+            read still returns the whole archive, loaded one calendar year at
+            a time.
 
     Returns:
         Tuple of (gen_cf, turb_info, reanalysis, power_curves).
@@ -226,19 +230,6 @@ def train_set(
     if fix_turb is not None:
         turb_info["model"] = fix_turb
 
-    # prep era5 + curves once. A turbine-level fit reads only its training
-    # years; the country-level branch keeps the whole record, because its
-    # observation window is the source's default, not train_years.
-    reanalysis = prep_era5(
-        country,
-        True,
-        calc_z0,
-        bbox=bbox,
-        era5_dir=era5_dir,
-        allow_extrapolation=allow_extrapolation,
-        roughness=roughness,
-        years=train_years if obs_level == "turbine" else None,
-    )
     power_curves = load_power_curves()
 
     # -------------------------
@@ -259,23 +250,18 @@ def train_set(
 
         turb_info = prepare_country_fleet(turb_info, power_curves, fix_turb)
 
-        # Simulate per-grid-point CF (not aggregated) to enable cluster-specific corrections
-        sim_ws, sim_cf = wind.simulate_wind(reanalysis, turb_info, power_curves)
-
-        # Resample to monthly and reshape to long format with ID
-        sim_cf = sim_cf.groupby(pd.Grouper(key="time", freq="ME")).mean().reset_index()
-        sim_cf["time"] = pd.to_datetime(sim_cf["time"], errors="coerce")
-        sim_cf = sim_cf.dropna(subset=["time"]).reset_index(drop=True)
-
-        # Melt to long format (time x ID)
-        sim_long = sim_cf.melt(id_vars=["time"], var_name="ID", value_name="sim")
-        sim_long["year"] = sim_long["time"].dt.year.astype(int)
-        sim_long["month"] = sim_long["time"].dt.month.astype(int)
-        sim_long = sim_long[["year", "month", "ID", "sim"]]
-        # The year's pairs are the turbines in service that year. The offset
-        # search re-simulates that same set. A fleet with no commissioning
-        # year keeps the frame simulate_wind just produced.
-        sim_long = _pairs_in_service(sim_long, turb_info)
+        # One calendar year at a time. Loading the whole archive decompresses
+        # every file before the daily mean, and the fit keeps monthly means.
+        sim_long, reanalysis = _country_months_by_year(
+            country,
+            calc_z0,
+            turb_info,
+            power_curves,
+            era5_dir=era5_dir,
+            bbox=bbox,
+            allow_extrapolation=allow_extrapolation,
+            roughness=roughness,
+        )
 
         if zonal:
             # Each grid point takes its own zone's observation, so every cluster
@@ -297,6 +283,19 @@ def train_set(
     # ---------------------------------
     # Turbine-level branch
     # ---------------------------------
+    # The harness passes the config's train_years here. Country-level, above,
+    # reads every year in the archive, one calendar year at a time, because
+    # its observation window is the source's own rather than this argument.
+    reanalysis = prep_era5(
+        country,
+        True,
+        calc_z0,
+        bbox=bbox,
+        era5_dir=era5_dir,
+        allow_extrapolation=allow_extrapolation,
+        roughness=roughness,
+        years=train_years,
+    )
     obs_cf = obs_data
     obs_cf = clean_obs_data(obs_cf, country, True)
 
@@ -574,6 +573,93 @@ def _pairs_in_service(gen_cf: pd.DataFrame, turb_info: pd.DataFrame) -> pd.DataF
     if not parts:
         return gen_cf.iloc[0:0].copy()
     return pd.concat(parts, ignore_index=True)
+
+
+def _country_simulated_months(reanalysis, turb_info, power_curves) -> pd.DataFrame:
+    """Monthly simulated capacity factors, for the turbines in service then.
+
+    The year's pairs are the turbines in service that year. The offset search
+    re-simulates that same set. A fleet with no commissioning year keeps the
+    frame :func:`pyvwf.wind.simulate_wind` just produced. Derived roughness is
+    filled within the calendar year, so these months match the same year cut
+    from a longer read.
+    """
+    _, sim_cf = wind.simulate_wind(reanalysis, turb_info, power_curves)
+
+    sim_cf = sim_cf.groupby(pd.Grouper(key="time", freq="ME")).mean().reset_index()
+    sim_cf["time"] = pd.to_datetime(sim_cf["time"], errors="coerce")
+    sim_cf = sim_cf.dropna(subset=["time"]).reset_index(drop=True)
+
+    sim_long = sim_cf.melt(id_vars=["time"], var_name="ID", value_name="sim")
+    sim_long["year"] = sim_long["time"].dt.year.astype(int)
+    sim_long["month"] = sim_long["time"].dt.month.astype(int)
+    sim_long = sim_long[["year", "month", "ID", "sim"]]
+    return _pairs_in_service(sim_long, turb_info)
+
+
+def _country_months_by_year(
+    country,
+    calc_z0,
+    turb_info,
+    power_curves,
+    *,
+    era5_dir,
+    bbox,
+    allow_extrapolation,
+    roughness,
+) -> tuple[pd.DataFrame, xr.Dataset]:
+    """One calendar year of ERA5 at a time, and the whole record joined back.
+
+    ``prep_era5`` with no year window opens every file and loads it before the
+    daily mean. Training keeps the monthly means, so each year is loaded,
+    simulated and dropped, and the daily fields are concatenated for the
+    offset search. The years are every year in the files. A country window is
+    the source's own, not ``train_years``, and the returned dataset is the
+    whole record a single call would have produced.
+
+    A directory with no NetCDF file is read in one call. Tests stub
+    ``prep_era5`` and pass no archive; a real archive has the files.
+    """
+    files = sorted(Path(era5_dir).glob("*.nc"))
+    years: list[int] = []
+    if files:
+        years = sorted(
+            {
+                int(month[:4])
+                for months in era5_sources(files)["months"].values()
+                for month in months
+            }
+        )
+
+    def read(window: tuple[int, int] | None):
+        return prep_era5(
+            country,
+            True,
+            calc_z0,
+            bbox=bbox,
+            era5_dir=era5_dir,
+            allow_extrapolation=allow_extrapolation,
+            roughness=roughness,
+            years=window,
+        )
+
+    if not years:
+        reanalysis = read(None)
+        return _country_simulated_months(reanalysis, turb_info, power_curves), reanalysis
+
+    parts: list[pd.DataFrame] = []
+    loaded: list[xr.Dataset] = []
+    for year in years:
+        # (year, year): one calendar year, the window prep_era5 already takes.
+        ds = read((year, year))
+        parts.append(_country_simulated_months(ds, turb_info, power_curves))
+        loaded.append(ds)
+    # The hourly year is already gone. These are the daily fields, joined so
+    # the manifest still records the whole archive rather than the last year.
+    reanalysis = xr.concat(loaded, dim="time")
+    reanalysis.attrs["pyvwf_era5_sources"] = era5_sources(files)
+    reanalysis.attrs.pop("pyvwf_era5_window", None)
+    return pd.concat(parts, ignore_index=True), reanalysis
 
 
 def cluster_train_set(
