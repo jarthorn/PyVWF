@@ -123,6 +123,46 @@ def add_time_resolution_columns(df: pd.DataFrame, seasons=None) -> pd.DataFrame:
     return df
 
 
+def commissioned_by(
+    commissioning_year: pd.Series,
+    year: int,
+    month: int | None = None,
+    commissioning_month: pd.Series | None = None,
+) -> pd.Series:
+    """Whether each turbine is in service for a year, or for one month of it.
+
+    A missing commissioning year is not in service. A missing commissioning
+    month counts for the whole of its year, that year included, which is the
+    rule a register that only has a year already follows. A month counts from
+    that month, that month included. ``month is None`` asks for the year, so
+    a known month does not change who is in service by the end of it.
+
+    Args:
+        commissioning_year: Commissioning year per turbine. Its index is kept.
+        year: The calendar year being asked about.
+        month: The calendar month, 1 to 12, or None for the whole year.
+        commissioning_month: Commissioning month per turbine, aligned with
+            ``commissioning_year``. None when the fleet has no such column.
+
+    Returns:
+        Boolean Series indexed like ``commissioning_year``.
+
+    Raises:
+        ValueError: If ``month`` is not None and not in 1 to 12.
+    """
+    if month is not None and int(month) not in range(1, 13):
+        raise ValueError(f"month must be 1 to 12, got {month!r}")
+    years = pd.to_numeric(commissioning_year, errors="coerce")
+    keep = years.notna() & (years <= int(year))
+    if month is None or commissioning_month is None:
+        return keep
+    months = pd.to_numeric(commissioning_month, errors="coerce")
+    # A turbine with a month is out of the earlier months of its own year.
+    # NaN months stay in: the register gave no month, so the year counts.
+    not_yet = (years == int(year)) & months.notna() & (months > int(month))
+    return keep & ~not_yet
+
+
 def month_days(years, months) -> pd.Series:
     """Days in each calendar month, row by row.
 

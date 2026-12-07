@@ -403,6 +403,36 @@ def test_the_offset_uses_the_turbines_that_years_scalar_used(monkeypatch):
         assert ids == in_service[year]
 
 
+def test_a_commissioning_month_drops_the_months_before_it():
+    """``late0`` commissions in March 2021, so February is the early turbine alone.
+
+    The fixed mean then mixes February (100 MW at 0.10) with March (that
+    turbine plus 300 MW at 0.50). Leaving March's turbine in February as well
+    would make the simulated mean 0.40 instead of 0.34.
+    """
+    fleet = _growing_fleet(with_years=True)
+    fleet["commissioning_month"] = pd.array([pd.NA, 3, pd.NA, pd.NA], dtype="Int64")
+    rows = []
+    for month in (2, 3):
+        for turbine_id, sim in (("early0", 0.10), ("late0", 0.50)):
+            rows.append(
+                {
+                    "year": 2021,
+                    "month": month,
+                    "fixed": "1/1",
+                    "ID": turbine_id,
+                    "sim": sim,
+                    "obs": 0.25,
+                }
+            )
+    factors, _ = cluster_train_set(pd.DataFrame(rows), "fixed", 2, fleet, obs_level="country")
+    assert _scalar(factors, 2021, 0) == pytest.approx(0.25 / 0.34)
+    assert set(fleet_in_service(fleet, 2021, 2)["ID"]) == {"early0", "early1"}
+    assert set(fleet_in_service(fleet, 2021, 3)["ID"]) == {"early0", "late0", "early1"}
+    # No month asks who is in service by the end of the year.
+    assert set(fleet_in_service(fleet, 2021)["ID"]) == {"early0", "late0", "early1"}
+
+
 def test_a_fleet_without_commissioning_year_is_unchanged(monkeypatch):
     """No column: the mean is the whole fleet, and the offset receives it.
 

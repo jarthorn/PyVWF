@@ -59,7 +59,7 @@ from pyvwf.clustering import cluster_turbines
 import pyvwf.correction as correction
 from pyvwf.curves import load_power_curves
 
-from pyvwf.time_utils import add_time_resolution_columns
+from pyvwf.time_utils import add_time_resolution_columns, commissioned_by
 from pyvwf.sources import ObservationSource, resolve
 from pyvwf.sources.base import ObsLevel
 
@@ -508,46 +508,69 @@ def val_obs_and_fleet(
     return obs_cf, turb_info
 
 
-def fleet_in_service(turb_info: pd.DataFrame, year: int) -> pd.DataFrame:
-    """The turbines in service for one calendar year.
+def fleet_in_service(turb_info: pd.DataFrame, year: int, month: int | None = None) -> pd.DataFrame:
+    """The turbines in service for one calendar year, or one month of it.
 
     A fleet with no ``commissioning_year`` column is returned unchanged, the
     same object. Shipped country grids have no such column, and their factors
     must not move. Where the column is present, a turbine is in service from
     its commissioning year onward, that year included. A missing or
-    unparseable year is not in service: the comparison that keeps a turbine is
-    ``commissioning_year <= year``.
+    unparseable year is not in service.
 
-    The year's cluster mean and the offset search both use this set, and so
-    does a country evaluation of ``year``.
+    ``commissioning_month``, when a row has one, counts from that month. A
+    row with no month still counts for the whole of its year. Passing no
+    month asks who is in service by the end of the year, which includes a
+    turbine whose month falls in the year. The offset search and a country
+    evaluation call it that way. The paired series passes the month, so a
+    turbine is left out of the months before it.
 
     Args:
-        turb_info: Fleet or grid points. ``commissioning_year`` is optional.
+        turb_info: Fleet or grid points. ``commissioning_year`` is optional,
+            and so is ``commissioning_month``.
         year: The calendar year being simulated.
+        month: The calendar month, or None for the whole year.
 
     Returns:
-        The turbines whose output counts for ``year``.
+        The turbines whose output counts for ``year``, or for that month.
     """
     if "commissioning_year" not in turb_info.columns:
         return turb_info
-    commissioned = pd.to_numeric(turb_info["commissioning_year"], errors="coerce")
-    keep = commissioned.notna() & (commissioned <= int(year))
+    months = (
+        turb_info["commissioning_month"] if "commissioning_month" in turb_info.columns else None
+    )
+    keep = commissioned_by(turb_info["commissioning_year"], year, month, months)
     return turb_info.loc[keep.to_numpy()].reset_index(drop=True)
 
 
 def _pairs_in_service(gen_cf: pd.DataFrame, turb_info: pd.DataFrame) -> pd.DataFrame:
-    """Pair rows whose turbine is in service in that row's year.
+    """Pair rows whose turbine is in service in that row's year, or its month.
 
     A fleet with no ``commissioning_year`` is returned unchanged, the same
     object, so the pairs a country grid already produces are left as they are.
+    A fleet that names a commissioning month, and pairs that carry ``month``,
+    are cut month by month. Anything else is cut by year.
     """
     if "commissioning_year" not in turb_info.columns or "year" not in gen_cf.columns:
         return gen_cf
+    has_month = (
+        "month" in gen_cf.columns
+        and "commissioning_month" in turb_info.columns
+        and pd.to_numeric(turb_info["commissioning_month"], errors="coerce").notna().any()
+    )
     parts: list[pd.DataFrame] = []
-    for year, group in gen_cf.groupby("year", sort=False):
-        # groupby types its key as any hashable; the column is a calendar year.
-        keep = set(fleet_in_service(turb_info, cast(int, year))["ID"].astype(str))
-        parts.append(group.loc[group["ID"].astype(str).isin(keep)])
+    if has_month:
+        grouped = gen_cf.groupby(["year", "month"], sort=False)
+        for key, group in grouped:
+            year, month = key
+            keep = set(
+                fleet_in_service(turb_info, cast(int, year), cast(int, month))["ID"].astype(str)
+            )
+            parts.append(group.loc[group["ID"].astype(str).isin(keep)])
+    else:
+        for year, group in gen_cf.groupby("year", sort=False):
+            # groupby types its key as any hashable; the column is a calendar year.
+            keep = set(fleet_in_service(turb_info, cast(int, year))["ID"].astype(str))
+            parts.append(group.loc[group["ID"].astype(str).isin(keep)])
     if not parts:
         return gen_cf.iloc[0:0].copy()
     return pd.concat(parts, ignore_index=True)
@@ -581,10 +604,11 @@ def cluster_train_set(
     inconsistency stayed invisible.
 
     Where ``turb_info`` carries ``commissioning_year``, a turbine is left out
-    of a year's mean until that year (:func:`fleet_in_service`). The
-    observation and the simulation of the year are averaged over the turbines
-    that remain, which is the set the offset search is given. A fleet without
-    the column is averaged as it always was.
+    of a year's mean until that year (:func:`fleet_in_service`). A
+    ``commissioning_month`` on the pairs' month leaves it out of the earlier
+    months of that year. The offset search is given the turbines in service
+    by the end of the year. A fleet without the year column is averaged as it
+    always was.
 
     Args:
         gen_cf: Paired training frame with ``year``, the ``time_res`` column,
