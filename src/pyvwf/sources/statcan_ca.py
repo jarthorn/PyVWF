@@ -23,6 +23,7 @@ from typing import ClassVar, Literal
 import pandas as pd
 
 from pyvwf.config import PyVWFPaths, country_obs_stem
+from pyvwf.datasets.eia_us import bin_hub_heights
 from pyvwf.loaders.country_obs_checks import CountryObsReport, check_country_cf
 from pyvwf.sources.base import METADATA_COLUMNS, ObsLevel, ObservationSource, require_columns
 from pyvwf.sources.registry import register
@@ -40,7 +41,8 @@ class StatcanCaSource(ObservationSource):
     ``ca_md.csv``
         One turbine per row, including ``cluster`` and ``commissioning_year``.
         ``commissioning_month`` is set where a curated month replaced the
-        register year.
+        register year. Hub height is snapped to the nearest 10 m when the
+        fleet is loaded. The file itself is left as the register wrote it.
     ``ca_train_<start>_<end>.csv`` and ``ca_test_<year>.csv``
         ``capacity_factor`` and ``cluster``, indexed by month.
     """
@@ -80,6 +82,14 @@ class StatcanCaSource(ObservationSource):
         return self._dir / f"{country_obs_stem('ca', self.split, years)}.csv"
 
     def load_metadata(self) -> pd.DataFrame:
+        """The register fleet, with hub height snapped to the nearest 10 m.
+
+        ``interpolate_wind`` builds one wind level per distinct hub height.
+        The register's heights are continuous, and this fleet has about 60 of
+        them, which is the array that exhausts memory on the Canada grid. 10 m
+        is the same snap the US fleet uses. A height already on a 10 m step is
+        unchanged, and the CSV is not rewritten.
+        """
         path = self._fleet_path()
         if not path.is_file():
             raise FileNotFoundError(
@@ -96,7 +106,7 @@ class StatcanCaSource(ObservationSource):
             ).astype("Int64")
         if "type" not in meta.columns:
             meta["type"] = "onshore"
-        return meta
+        return bin_hub_heights(meta, 10.0)
 
     def load_observations(
         self,

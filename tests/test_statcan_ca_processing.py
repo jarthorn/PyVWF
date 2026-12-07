@@ -250,6 +250,35 @@ def _months(cluster: int) -> pd.DataFrame:
     )
 
 
+def test_load_metadata_bins_hub_heights_to_10m(tmp_path):
+    """Distinct register heights in one 10 m step collapse; an exact step does not.
+
+    The CSV stays as the register wrote it. A bin that did not run would leave
+    82.3 m distinct, and a bin that rewrote the file would fail the second read.
+    """
+    directory = tmp_path / "ca"
+    directory.mkdir()
+    rows = []
+    for index, height in enumerate((80.0, 82.3, 95.0, 100.0)):
+        rows.append(
+            {
+                "ID": f"1-BC{index}-1",
+                "lon": -123.0,
+                "lat": 50.0,
+                "height": height,
+                "capacity": 1000.0,
+                "model": "M",
+                "type": "onshore",
+                "cluster": 1,
+                "commissioning_year": 2019,
+            }
+        )
+    pd.DataFrame(rows).to_csv(directory / "ca_md.csv", index=False)
+    source = StatcanCaSource("CA", "train", (2020, 2023), 2024, data_dir=tmp_path)
+    assert source.load_metadata()["height"].tolist() == [80.0, 80.0, 100.0, 100.0]
+    assert pd.read_csv(directory / "ca_md.csv")["height"].tolist() == [80.0, 82.3, 95.0, 100.0]
+
+
 def test_fleet_without_cluster_is_refused(tmp_path):
     directory = tmp_path / "ca"
     directory.mkdir()
