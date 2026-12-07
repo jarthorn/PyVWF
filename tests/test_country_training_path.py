@@ -666,6 +666,23 @@ def test_evaluation_weights_the_year_by_the_turbines_in_service(curves):
     assert obs_2021["obs"].unique() == pytest.approx([(0.2 * 100 + 0.5 * 300) / 400])
 
 
+def test_evaluation_accepts_an_index_named_time(curves):
+    """A source may name its time index, as the Canada builder does.
+
+    Promoting that index to a column named time must still sort. With the
+    name left in place, sort_values refuses a key that is both.
+    """
+    observations = _zonal_observations()
+    observations.index.name = "time"
+    source = InMemoryCountrySource(_eval_fleet(False), observations)
+    obs, _fleet = val_obs_and_fleet(
+        "ZZ", 2020, obs_level="country", source=source, power_curves=curves
+    )
+    assert list(obs.columns) == ["time", "obs"]
+    assert obs["time"].is_monotonic_increasing
+    assert obs["obs"].unique() == pytest.approx([(0.2 * 100 + 0.5 * 400) / 500])
+
+
 def test_evaluation_without_commissioning_year_weights_the_whole_fleet(curves):
     source = InMemoryCountrySource(_eval_fleet(False), _zonal_observations())
     obs, fleet = val_obs_and_fleet(

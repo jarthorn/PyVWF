@@ -485,6 +485,10 @@ def val_obs_and_fleet(
             # run is, or the two are not comparable.
             obs_country = country_zonal_to_national(obs_country, turb_info)
 
+        # A source may name its index "time", as the Canada builder does.
+        # The column below has that same name, and sort_values refuses a key
+        # that is both an index level and a column.
+        obs_country = obs_country.rename_axis(None)
         obs_country["time"] = obs_country.index
         obs_country = obs_country.rename(columns={"capacity_factor": "obs"})
         obs_country = obs_country[["time", "obs"]].sort_values("time")
