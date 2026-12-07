@@ -485,14 +485,16 @@ def test_gap_allows_the_curated_project_and_still_fires():
 
 
 def test_shipped_override_is_golden_south():
+    """The first shipped row is Golden South. Later rows are other projects."""
     table = load_commissioning_overrides(
         ROOT / "configs" / "curation" / "ca_commissioning_months.csv"
     )
-    assert table["Project Name"].tolist() == ["Golden South Wind Energy Facility"]
-    assert table["GEO"].tolist() == ["Saskatchewan"]
-    assert int(table.loc[0, "commissioning_year"]) == 2022
-    assert int(table.loc[0, "month"]) == 3
-    assert "potentiarenewables.com" in table.loc[0, "source_url"]
+    first = table.iloc[0]
+    assert first["Project Name"] == "Golden South Wind Energy Facility"
+    assert first["GEO"] == "Saskatchewan"
+    assert int(first["commissioning_year"]) == 2022
+    assert int(first["month"]) == 3
+    assert "potentiarenewables.com" in first["source_url"]
 
 
 def test_same_project_name_in_two_geos_loads_and_a_repeat_does_not(tmp_path):
