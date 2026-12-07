@@ -15,8 +15,11 @@ from __future__ import annotations
 import calendar
 import numbers
 import re
+from pathlib import Path
 
 import pandas as pd
+
+from pyvwf.time_utils import commissioned_by
 
 #: Province order already used for the provincial region codes. The cluster
 #: id is the position in this tuple, starting at 1.
@@ -205,7 +208,115 @@ def filter_generation(frame: pd.DataFrame) -> pd.DataFrame:
     return out.reset_index(drop=True)
 
 
-def fleet_from_register(turbines: pd.DataFrame) -> pd.DataFrame:
+_OVERRIDE_COLUMNS = ("Project Name", "GEO", "commissioning_month", "note", "source_url")
+
+
+def load_commissioning_overrides(path: Path) -> pd.DataFrame:
+    """Curated commissioning months, one project phase per row.
+
+    The table is ``configs/curation/ca_commissioning_months.csv``.
+    ``Project Name`` is the register column of that name. Phases of one
+    development share a turbine-identifier prefix and commission in different
+    years, so the name is the phase and the prefix is not. ``GEO`` is the
+    ``GEO`` column of the Statistics Canada tables. The month replaces the
+    register date for every turbine of that name in that province. ``note``
+    and ``source_url`` say why.
+
+    Raises:
+        FileNotFoundError: If ``path`` is not a file.
+        ValueError: If a column is missing, a month is not ``YYYY-MM``, a
+            project name or ``GEO`` is blank, ``GEO`` is not a province or
+            territory, a name is repeated in one ``GEO``, or a note or
+            source is blank.
+    """
+    if not path.is_file():
+        raise FileNotFoundError(f"commissioning overrides not found at {path}")
+    override_table = pd.read_csv(path, dtype=str)
+    parsed_commissioning_month = _validate_commissioning_overrides(path, override_table)
+    override_table["commissioning_year"] = parsed_commissioning_month.dt.year.astype(int)
+    override_table["month"] = parsed_commissioning_month.dt.month.astype(int)
+    return override_table.reset_index(drop=True)
+
+
+def _validate_commissioning_overrides(path: Path, override_table: pd.DataFrame) -> pd.Series:
+    missing_columns = [name for name in _OVERRIDE_COLUMNS if name not in override_table.columns]
+    if missing_columns:
+        raise ValueError(f"{path} is missing {missing_columns}")
+    for column in _OVERRIDE_COLUMNS:
+        override_table[column] = override_table[column].fillna("").astype(str).str.strip()
+    if override_table["Project Name"].eq("").any():
+        raise ValueError(f"{path} has a row without a project name")
+    if override_table["GEO"].eq("").any():
+        raise ValueError(f"{path} has a row without a GEO")
+    unknown_geo = sorted(set(override_table["GEO"]) - set(PROVINCES) - TERRITORIES)
+    if unknown_geo:
+        raise ValueError(f"{path} GEO is not a province or territory: {unknown_geo}")
+    if override_table["note"].eq("").any() or override_table["source_url"].eq("").any():
+        raise ValueError(f"{path} has a row without a note or a source_url")
+    repeated = override_table.loc[
+        override_table.duplicated(["Project Name", "GEO"]), ["Project Name", "GEO"]
+    ]
+    if len(repeated):
+        pairs = [
+            f"{project} in {geo}"
+            for project, geo in zip(repeated["Project Name"], repeated["GEO"], strict=True)
+        ]
+        raise ValueError(f"{path} repeats {pairs}")
+    parsed_commissioning_month = pd.to_datetime(
+        override_table["commissioning_month"], format="%Y-%m", errors="coerce"
+    )
+    if parsed_commissioning_month.isna().any():
+        bad = override_table.loc[parsed_commissioning_month.isna(), "commissioning_month"].tolist()
+        raise ValueError(f"{path} has a commissioning month that is not YYYY-MM: {bad}")
+    return parsed_commissioning_month
+
+
+def gap_within_tolerance(
+    register_kw: float,
+    reference_kw: float,
+    waived_kw: float,
+    *,
+    tolerance: float = 0.10,
+) -> bool:
+    """Whether a province-year survives the capacity audit.
+
+    ``waived_kw`` is the rating of projects whose commissioning month was
+    curated. The annual survey can book such a project in the wrong year, so
+    that rating may explain the gap. The gap that remains is still held to
+    ``tolerance`` of the reference. A zero waiver is the plain comparison.
+
+    Raises:
+        ValueError: If ``reference_kw`` is not positive or ``waived_kw`` is
+            negative.
+    """
+    if reference_kw <= 0:
+        raise ValueError("capacity reference must be positive")
+    if waived_kw < 0:
+        raise ValueError("waived capacity must not be negative")
+    residual = abs(float(register_kw) - float(reference_kw)) - float(waived_kw)
+    if residual < 0:
+        residual = 0.0
+    return residual <= tolerance * float(reference_kw)
+
+
+def curated_capacity(fleet: pd.DataFrame, year: int) -> float:
+    """Rating whose curated month falls in ``year`` or the following year.
+
+    The following year is a survey that counted the project one year early.
+    The commissioning year is a survey that counted the whole of a partial
+    year. A fleet with no ``commissioning_month`` waives nothing.
+    """
+    if "commissioning_month" not in fleet.columns:
+        return 0.0
+    month = pd.to_numeric(fleet["commissioning_month"], errors="coerce")
+    years = pd.to_numeric(fleet["commissioning_year"], errors="coerce")
+    hit = month.notna() & years.isin([int(year), int(year) + 1])
+    return float(fleet.loc[hit, "capacity"].sum())
+
+
+def fleet_from_register(
+    turbines: pd.DataFrame, overrides: pd.DataFrame | None = None
+) -> pd.DataFrame:
     """The ten provinces' turbines, one row per turbine.
 
     Territories are dropped. A turbine at latitude above :data:`LATITUDE_MAX`
@@ -219,9 +330,17 @@ def fleet_from_register(turbines: pd.DataFrame) -> pd.DataFrame:
     is not read. It can disagree with the sum of ratings because of derating,
     and it is repeated on every turbine of a project.
 
+    ``overrides`` is the frame :func:`load_commissioning_overrides` returns.
+    A row's month replaces the register date for turbines of that
+    ``Project Name`` in that ``GEO``. Another phase, sharing the identifier
+    prefix but not the name, keeps the year on its own row. Every turbine is
+    written with ``commissioning_month``, empty where the register's year
+    stands.
+
     Raises:
         ValueError: If a required column is missing, a province is unknown,
-            a kept measurement does not parse, or an ID is repeated.
+            a kept measurement does not parse, an ID is repeated, or an
+            override matches no kept turbine of that name in its ``GEO``.
     """
     _require(turbines, _REGISTER_COLUMNS, "turbine register")
     frame = turbines.copy()
@@ -257,6 +376,29 @@ def fleet_from_register(turbines: pd.DataFrame) -> pd.DataFrame:
         repeated = identity.loc[identity.duplicated()].head(5).tolist()
         raise ValueError(f"turbine identifiers are not unique: {repeated}")
 
+    # Phases share an identifier prefix and commission in different years, so
+    # the override names the phase. Each turbine then keeps the year on its
+    # own row, which is what the in-service filter reads.
+    months = pd.Series(pd.NA, index=frame.index, dtype="Int64")
+    if overrides is not None and len(overrides):
+        _require(frame, ("Project Name",), "turbine register")
+        _require(
+            overrides,
+            ("Project Name", "GEO", "commissioning_year", "month"),
+            "commissioning overrides",
+        )
+        project_name = frame["Project Name"].astype(str).str.strip()
+        projects = overrides["Project Name"].astype(str)
+        geos = overrides["GEO"].astype(str)
+        years = overrides["commissioning_year"].astype(int)
+        override_months = overrides["month"].astype(int)
+        for name, geo, year, month in zip(projects, geos, years, override_months, strict=True):
+            hit = project_name.eq(name) & province.eq(geo)
+            if not bool(hit.any()):
+                raise ValueError(f"project {name} in {geo} matches no kept turbine")
+            commissioned.loc[hit] = int(year)
+            months.loc[hit] = int(month)
+
     manufacturer = frame["Manufacturer"].fillna("").astype(str).str.strip()
     model_name = frame["Model"].fillna("").astype(str).str.strip()
     out = pd.DataFrame(
@@ -269,6 +411,7 @@ def fleet_from_register(turbines: pd.DataFrame) -> pd.DataFrame:
             "type": "onshore",
             "cluster": cluster.to_numpy(),
             "commissioning_year": commissioned.to_numpy(),
+            "commissioning_month": months.to_numpy(),
             "diameter": diameter.to_numpy(),
             "n_turbines": 1,
             "true_model": (manufacturer + " " + model_name).str.strip().to_numpy(),
@@ -286,12 +429,12 @@ def monthly_capacity_factor(
     """Monthly capacity factor per province.
 
     The denominator for a province-month is the sum of turbine ratings, in
-    that province, that are in service for that year, times the hours in the
-    calendar month. A turbine is in service from its commissioning year
-    onward, that year included. Generation with a missing status stays a
-    missing capacity factor. It is not filled with zero. A positive
-    generation where no turbine is in service is refused: the ratio would be
-    undefined.
+    that province, that are in service that month, times the hours in the
+    calendar month. A commissioning year with no month counts for the whole
+    of that year. A commissioning month counts from that month. Generation
+    with a missing status stays a missing capacity factor. It is not filled
+    with zero. A positive generation where no turbine is in service is
+    refused: the ratio would be undefined.
 
     Args:
         generation: The published table, as :func:`filter_generation` reads it.
@@ -309,21 +452,30 @@ def monthly_capacity_factor(
         (selected["year"] >= int(year_start)) & (selected["year"] <= int(year_end))
     ].copy()
 
+    month_known = fleet["commissioning_month"] if "commissioning_month" in fleet.columns else None
     pieces = []
     for year in range(int(year_start), int(year_end) + 1):
-        in_service = fleet.loc[fleet["commissioning_year"] <= year]
-        summed = in_service.groupby("cluster")["capacity"].sum()
-        pieces.append(
-            pd.DataFrame(
-                {"year": year, "cluster": summed.index.astype(int), "kw": summed.to_numpy()}
+        for month in range(1, 13):
+            in_service = fleet.loc[
+                commissioned_by(fleet["commissioning_year"], year, month, month_known).to_numpy()
+            ]
+            summed = in_service.groupby("cluster")["capacity"].sum()
+            pieces.append(
+                pd.DataFrame(
+                    {
+                        "year": year,
+                        "month": month,
+                        "cluster": summed.index.astype(int),
+                        "kw": summed.to_numpy(),
+                    }
+                )
             )
-        )
     capacity = (
         pd.concat(pieces, ignore_index=True)
         if pieces
-        else pd.DataFrame(columns=["year", "cluster", "kw"])
+        else pd.DataFrame(columns=["year", "month", "cluster", "kw"])
     )
-    merged = selected.merge(capacity, on=["year", "cluster"], how="left")
+    merged = selected.merge(capacity, on=["year", "month", "cluster"], how="left")
     merged["kw"] = merged["kw"].fillna(0.0)
     hours = [
         calendar.monthrange(int(year), int(month))[1] * 24

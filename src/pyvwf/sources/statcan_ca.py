@@ -39,6 +39,8 @@ class StatcanCaSource(ObservationSource):
 
     ``ca_md.csv``
         One turbine per row, including ``cluster`` and ``commissioning_year``.
+        ``commissioning_month`` is set where a curated month replaced the
+        register year.
     ``ca_train_<start>_<end>.csv`` and ``ca_test_<year>.csv``
         ``capacity_factor`` and ``cluster``, indexed by month.
     """
@@ -88,6 +90,10 @@ class StatcanCaSource(ObservationSource):
         meta["ID"] = meta["ID"].astype(str)
         meta["cluster"] = meta["cluster"].astype(int)
         meta["commissioning_year"] = meta["commissioning_year"].astype(int)
+        if "commissioning_month" in meta.columns:
+            meta["commissioning_month"] = pd.to_numeric(
+                meta["commissioning_month"], errors="coerce"
+            ).astype("Int64")
         if "type" not in meta.columns:
             meta["type"] = "onshore"
         return meta

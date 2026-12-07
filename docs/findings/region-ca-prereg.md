@@ -112,15 +112,19 @@ in the month. `Total Project Capacity (MW)` is not used: the register's own
 README says it can disagree with the sum of ratings because of derating, and
 it is repeated on every turbine of a project.
 
-`Commissioning` is a year, or a span such as `2019/2021`. It is not a month.
-Of 7,841 rows, 957 (1,916 MW) are spans. A single year counts as in service
-for the whole of that year and after. A span counts from 1 January of its
-last year. The partial-year bias is then low: a turbine that commissioned in
-June is in the denominator from January. The bias is largest in a province
-that is building quickly. The alternative, holding a turbine out for its
-whole commissioning year, biases the other way by a full year and throws out
-the only date the register has. The span rule is the conservative reading of
-"complete".
+`Commissioning` is a year, or a span such as `2019/2021`. Of 7,841 rows,
+957 (1,916 MW) are spans. A single year counts as in service for the whole
+of that year and after. A span counts from 1 January of its last year. The
+partial-year bias is then low: a turbine that commissioned in June is in the
+denominator from January. The bias is largest in a province that is building
+quickly. The alternative, holding a turbine out for its whole commissioning
+year, biases the other way by a full year and throws out the only date the
+register has. The span rule is the conservative reading of "complete".
+
+Amended 2026-12-06. A project with a row in
+`configs/curation/ca_commissioning_months.csv` takes that month instead of
+the register date. The month counts from its first day, and the months
+before it are not in service. A project with no row keeps the year rule.
 
 **The harness cannot apply that rule today.** A country-level training split
 loads one fleet, the fleet at the end of the training window
@@ -264,7 +268,11 @@ committed. The fetch script writes it under the input root.
    province and year. The 10% is the tolerance at which the per-year
    weighting study stopped
    ([`../results.md`](../results.md#per-year-fleet-weighting)). A
-   province-year outside 10% stops the study. In the same pass, each
+   province-year outside 10% stops the study. Amended 2026-12-06: the rating
+   of a project in `configs/curation/ca_commissioning_months.csv` may explain
+   the gap in its commissioning year and the year before, which is a survey
+   that booked the project a year early. The gap that remains is still held
+   to 10%. In the same pass, each
    province's mean capacity factor over the training years is inside 0.08 to
    0.50 and no month is above 1, the floors in
    `pyvwf.loaders.country_obs_checks`, applied per province because that

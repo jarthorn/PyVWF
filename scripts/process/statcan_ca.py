@@ -7,6 +7,8 @@ Reads (local, not committed):
         Table 25-10-0015-01, monthly generation. The member ``25100015.csv``.
     <input-root>/reference/cwtd/Wind_Turbine_Database_en.xlsx
         The Canadian Wind Turbine Database, sheet ``WTD``.
+    configs/curation/ca_commissioning_months.csv
+        A commissioning month that replaces the register date for that project.
 
 The capacity zip ``25100022-eng.zip`` is fetched beside the generation file
 and is not read here. It is the capacity reference, not an observation series.
@@ -44,6 +46,7 @@ from pyvwf.datasets.statcan_ca import (
     LATITUDE_MAX,
     TERRITORIES,
     fleet_from_register,
+    load_commissioning_overrides,
     monthly_capacity_factor,
     require_province_clusters,
 )
@@ -61,6 +64,7 @@ _FLEET_COLUMNS = [
     "type",
     "cluster",
     "commissioning_year",
+    "commissioning_month",
     "diameter",
     "n_turbines",
     "true_model",
@@ -88,6 +92,12 @@ def main(argv: list[str] | None = None) -> None:
     add_input_path(parser, "--cwtd", "reference", "cwtd", FILENAME)
     add_input_path(parser, "--out", "observations", "country", "ca")
     parser.add_argument(
+        "--overrides",
+        type=Path,
+        default=Path("configs/curation/ca_commissioning_months.csv"),
+        help="Curated commissioning months. A row replaces the register date.",
+    )
+    parser.add_argument(
         "--model",
         default=_DEFAULT_MODEL,
         help="Default curve where a turbine cannot be matched (a column of power_curves.csv)",
@@ -103,7 +113,11 @@ def main(argv: list[str] | None = None) -> None:
         register = load_cwtd(Path(args.cwtd))
     except FileNotFoundError as exc:
         sys.exit(str(exc))
-    fleet = fleet_from_register(register)
+    try:
+        overrides = load_commissioning_overrides(Path(args.overrides))
+    except FileNotFoundError as exc:
+        sys.exit(str(exc))
+    fleet = fleet_from_register(register, overrides)
     fleet = assign_curves_from_library(fleet, fallback_model=args.model)
     curves = load_power_curves()
     missing = sorted(set(fleet["model"].astype(str)) - set(curves.columns))
@@ -161,7 +175,8 @@ def _report(register, fleet, train_obs, test_obs, train_years, test_year) -> str
         "",
         "The capacity-factor denominator is the sum of in-service turbine ratings",
         "times the hours in the calendar month. A single commissioning year counts",
-        "for the whole of that year. A span counts from its later year. A rating",
+        "for the whole of that year. A span counts from its later year. A curated",
+        "month replaces the register date and counts from that month. A rating",
         "span is the mean of its two ends. Total project capacity is not used.",
         "Observations are calendar months. Simulated capacity factors are UTC",
         "month bins, so the two differ by a few hours at each edge.",

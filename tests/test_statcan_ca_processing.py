@@ -13,8 +13,11 @@ from support import ROOT
 from pyvwf.datasets.statcan_ca import (
     PROVINCES,
     commissioning_year,
+    curated_capacity,
     filter_generation,
     fleet_from_register,
+    gap_within_tolerance,
+    load_commissioning_overrides,
     monthly_capacity_factor,
     register_quantity,
     require_province_clusters,
@@ -299,3 +302,231 @@ def test_harness_reads_a_different_file_per_split():
     assert train._fleet_path().name == "ca_md.csv"
     with pytest.raises(ValueError, match="split must be"):
         StatcanCaSource("CA", "validation", (2020, 2023), 2024)
+
+
+def _override(name: str, year: int, month: int, geo: str = "British Columbia") -> pd.DataFrame:
+    return pd.DataFrame(
+        [
+            {
+                "Project Name": name,
+                "GEO": geo,
+                "commissioning_year": year,
+                "month": month,
+                "note": "dated from the operator",
+                "source_url": "https://example.test/cod",
+            }
+        ]
+    )
+
+
+def test_override_month_replaces_the_register_date():
+    """The curated month wins, including when the register says an earlier year."""
+    fleet = fleet_from_register(
+        pd.DataFrame(
+            [
+                turbine(
+                    **{
+                        "Turbine Identifier": "GSW1",
+                        "Project Name": "Golden South",
+                        "Commissioning": 2021,
+                    }
+                ),
+                turbine(**{"Project Name": "Other"}),
+            ]
+        ),
+        _override("Golden South", 2022, 3, "British Columbia"),
+    )
+    curated = fleet.loc[fleet["ID"].str.contains("GSW")].iloc[0]
+    assert int(curated["commissioning_year"]) == 2022
+    assert int(curated["commissioning_month"]) == 3
+    other = fleet.loc[~fleet["ID"].str.contains("GSW")].iloc[0]
+    assert int(other["commissioning_year"]) == 2019
+    assert pd.isna(other["commissioning_month"])
+
+
+def test_unknown_override_project_fails():
+    register = pd.DataFrame([turbine(**{"Project Name": "Other"})])
+    with pytest.raises(ValueError, match="in British Columbia matches no kept turbine"):
+        fleet_from_register(register, _override("Missing", 2022, 3))
+
+
+def test_override_does_not_cross_a_province():
+    """The same project name in two provinces is two rows. GEO picks one."""
+    fleet = fleet_from_register(
+        pd.DataFrame(
+            [
+                turbine(
+                    **{
+                        "Turbine Identifier": "AMW1",
+                        "Project Name": "Armow",
+                        "Province_Territory": "Ontario",
+                        "Latitude": 44.0,
+                        "Longitude": -81.0,
+                    }
+                ),
+                turbine(
+                    **{
+                        "Turbine Identifier": "AMW1",
+                        "Turbine Number": 2,
+                        "Project Name": "Armow",
+                        "Province_Territory": "Nova Scotia",
+                        "Latitude": 45.0,
+                        "Longitude": -63.0,
+                    }
+                ),
+            ]
+        ),
+        _override("Armow", 2022, 3, "Ontario"),
+    )
+    ontario = fleet.loc[fleet["cluster"] == 5].iloc[0]
+    nova = fleet.loc[fleet["cluster"] == 8].iloc[0]
+    assert int(ontario["commissioning_month"]) == 3
+    assert pd.isna(nova["commissioning_month"])
+
+
+def test_a_later_phase_keeps_its_own_commissioning_year():
+    """Two phases share a prefix and commission in different years.
+
+    The override names one phase. The other keeps the year on its own row,
+    and a year between the two counts only the earlier phase.
+    """
+    fleet = fleet_from_register(
+        pd.DataFrame(
+            [
+                turbine(
+                    **{
+                        "Turbine Identifier": "HAL1",
+                        "Project Name": "Halkirk Wind",
+                        "Commissioning": 2012,
+                    }
+                ),
+                turbine(
+                    **{
+                        "Turbine Identifier": "HAL2",
+                        "Turbine Number": 2,
+                        "Project Name": "Halkirk Wind 2",
+                        "Commissioning": 2024,
+                        "Latitude": 50.2,
+                    }
+                ),
+            ]
+        ),
+        _override("Halkirk Wind 2", 2025, 3),
+    )
+    early = fleet.loc[fleet["ID"].str.contains("HAL1")].iloc[0]
+    late = fleet.loc[fleet["ID"].str.contains("HAL2")].iloc[0]
+    assert int(early["commissioning_year"]) == 2012
+    assert pd.isna(early["commissioning_month"])
+    assert int(late["commissioning_year"]) == 2025
+    assert int(late["commissioning_month"]) == 3
+    frame = pd.DataFrame([generation(REF_DATE="2023-01", VALUE=372)])
+    out = monthly_capacity_factor(frame, fleet, 2023, 2023)
+    assert out["capacity_factor"].iloc[0] == pytest.approx(0.5)
+
+
+def test_denominator_starts_at_the_commissioning_month():
+    """January and February use the 2019 turbine. March adds the curated one."""
+    fleet = fleet_from_register(
+        pd.DataFrame(
+            [
+                turbine(**{"Project Name": "Other"}),
+                turbine(
+                    **{
+                        "Turbine Identifier": "GSW1",
+                        "Turbine Number": 2,
+                        "Project Name": "Golden South",
+                        "Commissioning": 2021,
+                        "Latitude": 50.1,
+                    }
+                ),
+            ]
+        ),
+        _override("Golden South", 2022, 3),
+    )
+    frame = pd.DataFrame(
+        [
+            generation(REF_DATE="2022-01", VALUE=372),
+            generation(REF_DATE="2022-02", VALUE=336),
+            generation(REF_DATE="2022-03", VALUE=744),
+        ]
+    )
+    out = monthly_capacity_factor(frame, fleet, 2022, 2022)
+    assert out["capacity_factor"].tolist() == pytest.approx([0.5, 0.5, 0.5])
+
+
+def test_curated_capacity_covers_the_commissioning_year_and_the_year_before():
+    fleet = fleet_from_register(
+        pd.DataFrame(
+            [
+                turbine(
+                    **{
+                        "Turbine Identifier": "GSW1",
+                        "Project Name": "Golden South",
+                        "Commissioning": 2021,
+                    }
+                )
+            ]
+        ),
+        _override("Golden South", 2022, 3),
+    )
+    assert curated_capacity(fleet, 2021) == pytest.approx(1000)
+    assert curated_capacity(fleet, 2022) == pytest.approx(1000)
+    assert curated_capacity(fleet, 2020) == 0
+    assert curated_capacity(fleet, 2023) == 0
+
+
+def test_gap_allows_the_curated_project_and_still_fires():
+    """Saskatchewan 2021 is inside 10% once Golden South's 200 MW is allowed
+    to explain the gap. The same gap with nothing waived is not, and neither
+    is Alberta 2023, which has no override."""
+    assert gap_within_tolerance(240_660, 428_630, 200_000)
+    assert not gap_within_tolerance(240_660, 428_630, 0)
+    assert not gap_within_tolerance(4_049_340, 3_617_879, 0)
+
+
+def test_shipped_override_is_golden_south():
+    table = load_commissioning_overrides(
+        ROOT / "configs" / "curation" / "ca_commissioning_months.csv"
+    )
+    assert table["Project Name"].tolist() == ["Golden South Wind Energy Facility"]
+    assert table["GEO"].tolist() == ["Saskatchewan"]
+    assert int(table.loc[0, "commissioning_year"]) == 2022
+    assert int(table.loc[0, "month"]) == 3
+    assert "potentiarenewables.com" in table.loc[0, "source_url"]
+
+
+def test_same_project_name_in_two_geos_loads_and_a_repeat_does_not(tmp_path):
+    header = "Project Name,GEO,commissioning_month,note,source_url\n"
+    path = tmp_path / "overrides.csv"
+    path.write_text(
+        header + "Armow,Ontario,2022-03,a note,https://example.test\n"
+        "Armow,Nova Scotia,2022-04,a note,https://example.test\n"
+    )
+    table = load_commissioning_overrides(path)
+    assert list(zip(table["Project Name"], table["GEO"], strict=True)) == [
+        ("Armow", "Ontario"),
+        ("Armow", "Nova Scotia"),
+    ]
+    path.write_text(header + "Armow,Ontario,2022-03,a note,https://example.test\n" * 2)
+    with pytest.raises(ValueError, match="repeats"):
+        load_commissioning_overrides(path)
+
+
+def test_unknown_geo_fails(tmp_path):
+    path = tmp_path / "overrides.csv"
+    path.write_text(
+        "Project Name,GEO,commissioning_month,note,source_url\n"
+        "Golden South,Atlantis,2022-03,a note,https://example.test\n"
+    )
+    with pytest.raises(ValueError, match="not a province or territory"):
+        load_commissioning_overrides(path)
+
+
+def test_override_month_must_be_yyyy_mm(tmp_path):
+    path = tmp_path / "overrides.csv"
+    path.write_text(
+        "Project Name,GEO,commissioning_month,note,source_url\n"
+        "Golden South,Saskatchewan,2022,a note,https://example.test\n"
+    )
+    with pytest.raises(ValueError, match="YYYY-MM"):
+        load_commissioning_overrides(path)
