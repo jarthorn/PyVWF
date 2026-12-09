@@ -11,6 +11,7 @@ import argparse
 import calendar
 import sys
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
 
@@ -467,18 +468,31 @@ def require_complete_era5_year(era5_dir: Path, year: int) -> list[str]:
     return file_names
 
 
+def output_timestamps(year: int) -> pd.DatetimeIndex:
+    """The 8,760 hours written for ``year``.
+
+    The series starts at 00:00 on 1 January and steps one hour, with 29
+    February removed. ``output_hour_mask`` accepts a loaded year only when
+    its kept hours equal this series, so a correction and the written rows
+    share one clock.
+    """
+    n_hours = 8784 if calendar.isleap(year) else 8760
+    stamps = pd.date_range(pd.Timestamp(year=year, month=1, day=1), periods=n_hours, freq="h")
+    return pd.DatetimeIndex(stamps[keep_hour_mask(stamps)])
+
+
 def output_hour_mask(times: pd.DatetimeIndex, year: int) -> np.ndarray:
     """Hours kept in the CODERS year: every stamp except 29 February.
 
     Raises:
-        Era5YearError: The kept hours are not 8,760 starting at 1 January,
-            with row 1417 at 1 March.
+        Era5YearError: The kept hours are not the series from
+            ``output_timestamps`` (8,760 hours, 1 January, row 1417 on 1 March).
     """
     mask = keep_hour_mask(times)
-    kept = times[mask]
-    january = pd.Timestamp(year=year, month=1, day=1)
-    march = pd.Timestamp(year=year, month=3, day=1)
-    if len(kept) != HOURS_PER_OUTPUT_YEAR or kept[0] != january or kept[1416] != march:
+    kept = pd.DatetimeIndex(times)[mask]
+    if kept.tz is not None:
+        kept = kept.tz_convert("UTC").tz_localize(None)
+    if not kept.equals(output_timestamps(year)):
         _fail(
             year,
             f"kept hours for {year} are not 8,760 starting at 1 January "
@@ -613,8 +627,17 @@ def fill_latitude_band(
     cell_lon_half: float,
     series: np.ndarray,
     records: list[dict | None],
+    adjust_speed: Callable | None = None,
 ) -> dict:
-    """Load one latitude band and keep each of its cells' chosen series."""
+    """Load one latitude band and keep each of its cells' chosen series.
+
+    Args:
+        adjust_speed: Optional correction applied to the sampled 120 m wind
+            before the power curve. It receives speeds of shape
+            ``(hours, candidates)`` and the cell spans, and returns the
+            corrected speeds plus how many values were clamped up to 0 m/s.
+            The uncorrected run leaves it unset.
+    """
     box = band_bbox(band, grid["longitude"], cell_lat_half, cell_lon_half)
     print(f"band latitudes {band[0]} to {band[-1]}")
     dataset = prep_era5(
@@ -638,6 +661,9 @@ def fill_latitude_band(
         cell_lon_half,
     )
     sampled = speed[:, np.asarray(lat_is, dtype=int), np.asarray(lon_is, dtype=int)]
+    clamped = 0
+    if adjust_speed is not None:
+        sampled, clamped = adjust_speed(sampled, spans)
     capacity, stats = apply_power_curve(sampled, CURVE_NAME, curves)
     excluded, counts = assign_chosen_series(
         capacity, spans, lat_is, lon_is, era_lats, era_lons, series, records
@@ -649,6 +675,7 @@ def fill_latitude_band(
         "stats": stats,
         "candidates_excluded_as_nan": excluded,
         "candidate_counts": counts,
+        "speeds_clamped_below_zero": int(clamped),
     }
 
 
@@ -659,11 +686,17 @@ def select_cells_by_latitude_band(
     band_rows: int,
     era5_dir: Path,
     curves: pd.DataFrame,
+    adjust_speed: Callable | None = None,
 ) -> tuple[np.ndarray, pd.DataFrame, dict]:
     """Hourly series and the chosen ERA5 point for every CODERS cell.
 
     Cells are loaded in latitude bands so a year of the full grid is not
     resident at once.
+
+    Args:
+        adjust_speed: Passed to each band. See ``fill_latitude_band``. The
+            uncorrected run leaves it unset, and then the totals omit the
+            clamp count so an uncorrected manifest stays as it was.
 
     Returns:
         The capacity-factor array ``(hours, cells)``, the selected-point
@@ -685,6 +718,8 @@ def select_cells_by_latitude_band(
         "max_cf_overshoot": 0.0,
         "curve_speed_limit_ms": None,
     }
+    if adjust_speed is not None:
+        totals["speeds_clamped_below_zero"] = 0
     candidate_counts: list[int] = []
     boxes: list[dict[str, float]] = []
     treatment = None
@@ -701,6 +736,7 @@ def select_cells_by_latitude_band(
             cell_lon_half=cell_lon_half,
             series=series,
             records=records,
+            adjust_speed=adjust_speed,
         )
         boxes.append(result["box"])
         stats = result["stats"]
@@ -709,6 +745,8 @@ def select_cells_by_latitude_band(
         totals["max_cf_overshoot"] = max(totals["max_cf_overshoot"], stats["max_cf_overshoot"])
         totals["curve_speed_limit_ms"] = stats["curve_speed_limit_ms"]
         totals["candidates_excluded_as_nan"] += result["candidates_excluded_as_nan"]
+        if adjust_speed is not None:
+            totals["speeds_clamped_below_zero"] += result["speeds_clamped_below_zero"]
         candidate_counts.extend(result["candidate_counts"])
         treatment = result["treatment"]
         fill = result["fill"]
@@ -728,13 +766,17 @@ def select_cells_by_latitude_band(
     distribution = {
         str(key): int(value) for key, value in sorted(Counter(candidate_counts).items())
     }
-    return series, points, {
-        "totals": totals,
-        "boxes": boxes,
-        "treatment": treatment,
-        "fill": fill,
-        "distribution": distribution,
-    }
+    return (
+        series,
+        points,
+        {
+            "totals": totals,
+            "boxes": boxes,
+            "treatment": treatment,
+            "fill": fill,
+            "distribution": distribution,
+        },
+    )
 
 
 def summarize_year(points: pd.DataFrame, province: dict[int, str], totals: dict) -> dict:

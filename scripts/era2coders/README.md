@@ -30,11 +30,19 @@ The scripts `era5_arco.py` may not be released in this branch yet, but it can be
 
 Calculations will also required power curve data. Use the power curve from `2020ATB_NREL_Reference_5.5MW_175` in all cells. This model was chosen as representative of new wind energy projects being developed in the future (>2026). This model has a hub height of 120m and a rotor diameter of 175m. While larger than most historical wind farms, this is representative of onshore farms developed since 2020. As a result, this wind capacity factor data should largely be used for modelling future rather than historic wind turbine fleets.
 
-# First Milestone: uncorrected capacity factor
+# Milestones
 
-As a first milestone, we should produce an output file containing uncorrected wind capacity factor readings, derived from ERA5 wind input data. This can import or reuse any existing code from elsewhere in PyVWF as needed, or copy and modify the code only where necessary to diverge. The expected key divergence is to maintain hourly resolution capacity factors, rather than daily means.
+## First Milestone: uncorrected capacity factor
 
-The first target year is 2021, because all of 2021 is available locally and it is the weather year of the sample file, so the output can be compared with it.
+As a first milestone, we produce an output file containing uncorrected wind capacity factor readings, derived from ERA5 wind input data. This reuses existing code from PyVWF as needed, or forks the code only where necessary to diverge. The expected key divergence is to maintain hourly resolution capacity factors, rather than daily means.
+
+## Second Milestone: corrected capacity factor
+
+In the second milestone, we use correction factors from a PyVWF training run, where each cluster represents a province. These corrections are applied to the wind speed before converting to a capacity factor. Wind speed to capacity factor conversion reuses the logic from the first milestone.
+
+Each MERRA2 cell uses the scalar and offset for its province and for the season of that hour: corrected wind is `speed * scalar + offset`, applied to the 120 m wind before the 5.5 MW curve. A corrected speed below 0 m/s is clamped to 0, which is capacity factor 0 on this curve, and the count is printed and stored in the manifest. The printed summary states the weather year, the training years, and the test year.
+
+The factors were fit on the existing fleet, each turbine's own curve and hub height, from daily wind. They are applied here to hourly 120 m wind through the single 5.5 MW curve. That transfer is the product this milestone writes.
 
 # Decisions
 
@@ -63,6 +71,8 @@ These apply to the milestone 1 output, the uncorrected capacity factor.
 
 # Usage
 
+## Uncorrected capacity factor
+
 From the repository root, on a clean tree, write one weather year:
 
 ```
@@ -80,3 +90,17 @@ python scripts/dev/run_locked.py -- .venv/bin/python scripts/era2coders/uncorrec
 The run writes `output/era2coders/uncorrected/<year>/wind_capacity_factor_<year>.csv` (see Output Format), `selected_points.csv` and `run_manifest.json`. It prints the minimum, median and maximum annual mean capacity factor, the five highest and five lowest cells with their province, and the counts of speeds past the curve's limit, undefined speeds, candidates dropped for undefined wind, and the largest capacity-factor overshoot before clipping. The manifest stores the same summary.
 
 A year that is missing, gapped or duplicated exits with status 1 and prints the fetch command under Input Data, with `--years` set to the requested year.
+
+## Corrected capacity factor
+
+From the repository root, on a clean tree, write one weather year with the Canada 10-cluster seasonal correction:
+
+```
+python scripts/dev/run_locked.py -- .venv/bin/python scripts/era2coders/era2_coders.py \
+  --year 2024 \
+  --factors output/validation/CA/train-20261207T201102Z/factors_season_10.csv
+```
+
+`--year` is the weather year and `--factors` is required. The file must be the seasonal 10-cluster variant: clusters 1 to 10 and a `season` column, one row per province and season. A national file, a fixed file, or any other cluster set exits with status 1. The train `run_manifest.json` beside the factors supplies the season months, the training years, and the test year. This factors file was trained on 2020 to 2023 and evaluated on 2024. The weather year can be another complete ERA5 year.
+
+The other arguments match the uncorrected command. `--band-rows` still defaults to `DEFAULT_BAND_ROWS` in `uncorrected_cf.py`. `--output-root` defaults to `output/era2coders/season_10`, so the year is written to `output/era2coders/season_10/<year>/` with the same three files. `selected_points.csv` adds a `cluster` column, the province id from the factors.
