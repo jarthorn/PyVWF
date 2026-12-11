@@ -30,8 +30,8 @@ file_tag = "CA"
 model = "affine-wind"
 # Conservative until the first train_set count is known: raise only after
 # counting units that reach the clusterer in 2020-2023 (see NZ k=10 crash).
-cluster_list = [1, 5]
-time_slices = ["fixed", "season"]
+cluster_list = [45]
+time_slices = ["fixed"]
 
 [seasons]
 winter = [12, 1, 2]
